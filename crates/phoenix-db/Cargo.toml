@@ -1,0 +1,15 @@
+[package]
+name = "phoenix-db"
+description = "Phoenix's database engine: SQLite, PostgreSQL and MySQL behind one small interface. No UI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }
+postgres = "0.19"
+native-tls = "0.2"
+postgres-native-tls = "0.5"
+mysql = { version = "28", default-features = false, features = ["minimal-rust", "native-tls"] }

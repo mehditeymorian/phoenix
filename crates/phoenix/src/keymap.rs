@@ -1,5 +1,5 @@
 //! Commands, their shortcuts and the menu bar. Shortcuts follow the IntelliJ macOS keymap.
-use crate::{agent, editor, merge_view, picker, terminal};
+use crate::{agent, database, editor, grid, merge_view, picker, terminal};
 use gpui::*;
 
 actions!(
@@ -12,7 +12,7 @@ actions!(
         ShowDiff, Annotate, FileHistory, ProjectTool, CommitTool, StructureTool, FindTool, RunTool, DebugTool, ProblemsTool, GitTool, TerminalTool,
         AgentTool, ToggleBreakpoint, Resume, StepOver, StepInto, StepOut, SplitRight, ToggleTheme, AskAgent, HideTools, LanguagePacks, Engines,
         BiggerText, SmallerText, NewTerminal, SelectInProject, Fetch, MergeBranch, RebaseBranch, Stash, Unstash, ResolveConflicts, CompareWithBranch,
-        CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview
+        CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview, DatabaseTool
     ]
 );
 
@@ -93,6 +93,10 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "Git", "Compare with File", CompareWithFile;
         "Git", "Annotate with Git Blame", Annotate;
         "Git", "Show File History", FileHistory;
+        "Database", "Run Statement at the Caret", database::RunStatement;
+        "Database", "Stop the Running Statement", database::StopStatement;
+        "Database", "Query History", database::QueryHistory;
+        "Database", "Send Changes to the Database", database::SubmitChanges;
         "Agent", "Ask Agent About Selection", AskAgent;
         "View", "Project", ProjectTool;
         "View", "Commit Window", CommitTool;
@@ -105,6 +109,7 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "View", "Terminal", TerminalTool;
         "View", "New Terminal", NewTerminal;
         "View", "Agent", AgentTool;
+        "View", "Database", DatabaseTool;
         "View", "Hide or Restore All Tool Windows", HideTools;
         "View", "Split Right", SplitRight;
         "View", "Split Down", SplitDown;
@@ -204,6 +209,26 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new(cmd!("alt-left"), merge_view::TakeOurs, Some("Merge")),
         KeyBinding::new(cmd!("alt-right"), merge_view::TakeTheirs, Some("Merge")),
         KeyBinding::new(cmd!("enter"), merge_view::FinishFile, Some("Merge")),
+        // Data
+        KeyBinding::new("left", grid::CellLeft, Some("Grid")),
+        KeyBinding::new("right", grid::CellRight, Some("Grid")),
+        KeyBinding::new("shift-left", grid::GrowLeft, Some("Grid")),
+        KeyBinding::new("shift-right", grid::GrowRight, Some("Grid")),
+        KeyBinding::new("shift-up", grid::GrowUp, Some("Grid")),
+        KeyBinding::new("shift-down", grid::GrowDown, Some("Grid")),
+        KeyBinding::new("tab", grid::CellRight, Some("Grid")),
+        KeyBinding::new("shift-tab", grid::CellLeft, Some("Grid")),
+        KeyBinding::new(cmd!("home"), grid::FirstCell, Some("Grid")),
+        KeyBinding::new(cmd!("end"), grid::LastCell, Some("Grid")),
+        KeyBinding::new("enter", grid::EditCell, Some("Grid")),
+        KeyBinding::new("f2", grid::EditCell, Some("Grid")),
+        KeyBinding::new("delete", grid::ClearCell, Some("Grid")),
+        KeyBinding::new("backspace", grid::ClearCell, Some("Grid")),
+        KeyBinding::new(cmd!("alt-n"), grid::SetNull, Some("Grid")),
+        KeyBinding::new(cmd!("c"), grid::CopyCells, Some("Grid")),
+        KeyBinding::new(cmd!("enter"), database::SubmitChanges, Some("Table")),
+        KeyBinding::new(cmd!("enter"), database::RunStatement, Some("Workspace && !Merge")),
+        KeyBinding::new(cmd!("alt-e"), database::QueryHistory, Some("Console")),
         // Terminal
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-shift-c" }, terminal::CopyOutput, Some("Terminal")),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" }, terminal::PasteInput, Some("Terminal")),
@@ -371,6 +396,7 @@ pub fn menus(cx: &App) {
         m("Code", commands(&["Code"])),
         m("Run", commands(&["Run"])),
         m("Git", commands(&["Git"])),
+        m("Database", commands(&["Database"])),
         m("Agent", commands(&["Agent"])),
         m("View", commands(&["View"])),
     ]);

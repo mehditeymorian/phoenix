@@ -17,7 +17,11 @@ It aims for the cohesion of the JetBrains IDEs without one app per language and 
 - **Editing**: completion, parameter hints, quick documentation, multiple carets, syntax-aware selection, folding, rename, quick fixes, formatting on save.
 - **Find in Files** with a live, editable preview. Unsaved text is searched too.
 - **Run and debug**: finds `main` functions, tests, npm scripts and make targets by itself. Breakpoints, stepping, variables, evaluate.
-- **Git**: commit chosen files, side-by-side diff, revert a single change, branches, log, blame, change marks in the gutter.
+- **Git**: a three-pane merge editor in a tab, conflicts you can reopen, rebase, cherry-pick, stashes, a commit graph, comparing branches and files, and committing single changes of a file.
+- **Databases**: PostgreSQL, MySQL and SQLite. Edit rows and see the SQL before it runs, consoles with completion that writes whole joins, and a searchable history.
+- **Windows**: split editors any way, put tool windows in six places, save layouts, and open a second complete window.
+- **Documents**: Markdown, CSV, SVG and pictures drawn natively, beside their source.
+- **Themes**: change every colour as you watch, or import a theme from VS Code or JetBrains.
 - **Agents**: any program that speaks the [Agent Client Protocol](https://agentclientprotocol.com), such as Claude, Codex, Gemini CLI, Copilot or OpenCode.
 - **Quick look**: `phoenix file.go:42` opens a file at once, with no project and no index.
 
@@ -71,7 +75,7 @@ tools/bundle-macos                       # dist/Phoenix.app
 GitHub Actions tests every push on Linux. For a release, change `version` in `Cargo.toml`, commit it with `Cargo.lock`, then push a tag with the same number:
 
 ```sh
-git tag v0.1.3 && git push origin v0.1.3
+git tag v0.2.0 && git push origin v0.2.0
 ```
 
 A Mac then builds the app and its disk image, installs Phoenix from that image and opens it. Only if its window stays up, and the tests pass, is the release published. The steps are in [`tools/ci`](tools/ci); [`tools/dmg`](tools/dmg) makes the image.
@@ -99,8 +103,8 @@ Then `phoenix packs add ./my-pack`. A grammar is native code: install packs only
 
 ## What is missing
 
-- Remote development, collaboration, database tools, a merge conflict editor, a profiler, coverage.
-- Plugins beyond language packs. The plan is WebAssembly, so a plugin cannot slow or crash the app.
+- Remote development, collaboration, a profiler, coverage.
+- Plugins beyond language packs. They are next: see [the roadmap](docs/roadmap.md).
 - Bidirectional text in the editor, and screen reader support.
 - Refactorings are those the language server offers. JetBrains has more.
 

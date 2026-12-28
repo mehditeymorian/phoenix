@@ -1,0 +1,19 @@
+# Roadmap
+
+What comes from watching people use JetBrains IDEs: keep what they love, fix what they complain about.
+Researched in December 2026.
+
+| Area | What people say about JetBrains | What Phoenix does | State |
+|---|---|---|---|
+| Merging | The dialog is modal, resolved files [vanish from the list](https://youtrack.jetbrains.com/issue/IJPL-165737), Accept is [easy to hit by accident](https://youtrack.jetbrains.com/issue/IJPL-252210), and the [last click is one too many](https://youtrack.jetbrains.com/issue/IJPL-263985) | A tab, not a dialog. Resolved files stay, each with Undo. Buttons are always visible. Unfinished work survives a restart. Sides carry branch names, also in a rebase | 0.2 |
+| Tool windows | [Fewer places in the new UI](https://youtrack.jetbrains.com/issue/IJPL-148063), and [detached windows lack tools](https://youtrack.jetbrains.com/issue/IJPL-52879) | Six places, drag to move, named layouts, and second windows that are complete | 0.2 |
+| Databases | [Introspection is the top complaint](https://blog.jetbrains.com/datagrip/2026/11/03/datagrip-and-database-tools-user-experience-survey-3-results/) about speed, and it gets in the way of queries | Schemas are read on a connection of their own, one schema at a time. Read-only is enforced by the server | 0.2 |
+| Themes | Themes need a plugin | A colour editor that applies as you type. Imports VS Code and JetBrains themes | 0.2 |
+| Documents | The Markdown preview is a browser | Drawn natively: Markdown, CSV, SVG, pictures | 0.2 |
+| Plugins | [APIs change every release](https://plugins.jetbrains.com/docs/intellij/api-changes-list.html), and a bad plugin slows the whole IDE | Plugins are separate programs speaking a small versioned protocol | next |
+| Debugging | [Variables block stepping](https://youtrack.jetbrains.com/issue/GO-11137); profiling a normal run [took years to arrive](https://youtrack.jetbrains.com/issue/GO-7101) | Values load after the stop is shown. Any run can be profiled | next |
+| Indexing | [Nobody can tell why it re-indexes](https://news.ycombinator.com/item?id=48185188), and it takes every core | Says what changed and why, uses four threads at most, and can be paused | next |
+
+## Not planned
+
+A bundled AI model, an account, telemetry, or a plugin needed for basic work.

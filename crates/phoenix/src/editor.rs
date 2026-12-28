@@ -85,6 +85,8 @@ pub struct Editor {
     pub focus: FocusHandle,
     pub mode: Mode,
     pub placeholder: SharedString,
+    /// Answers completion instead of a language server: (text, caret) to choices.
+    pub completer: Option<Rc<dyn Fn(&str, usize, &App) -> Vec<Completion>>>,
     pub selections: Vec<Selection>,
     /// Pixels.
     pub scroll: Point<f32>,
@@ -149,6 +151,7 @@ impl Editor {
             focus,
             mode,
             placeholder: "".into(),
+            completer: None,
             selections: vec![Selection::caret(0)],
             scroll: point(0., 0.),
             reveal: None,
@@ -505,6 +508,13 @@ impl Editor {
     }
 
     fn after_typing(&mut self, c: char, cx: &mut Context<Self>) {
+        // Right after `from` or `join` the tables are the whole question.
+        if c == ' ' && self.completer.is_some() {
+            let before = self.buffer.read(cx).text()[..self.head()].trim_end().rsplit(char::is_whitespace).next().unwrap_or("").to_lowercase();
+            if matches!(before.as_str(), "from" | "join" | "into" | "update") {
+                return self.request_completion(true, cx);
+            }
+        }
         if self.mode != Mode::Code {
             return;
         }
@@ -1014,7 +1024,6 @@ impl Editor {
     }
 
     pub fn request_completion(&mut self, manual: bool, cx: &mut Context<Self>) {
-        let Some(project) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
         let head = self.head();
         let start = self.buffer.read(cx).word_at(head).start;
         let prefix = self.buffer.read(cx).text()[start..head].to_string();
@@ -1022,8 +1031,13 @@ impl Editor {
         if !manual && prefix.is_empty() && !after_dot {
             return;
         }
+        if let Some(completer) = self.completer.clone() {
+            let items = completer(self.buffer.read(cx).text(), head, cx);
+            return self.show_completion(items, start, cx);
+        }
         let position = self.position(cx);
         let buffer = self.buffer.clone();
+        let Some(project) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
         let session = project.update(cx, |p, cx| p.session(&buffer, true, cx));
         let Some((server, language, document)) = session else {
             if !after_dot {

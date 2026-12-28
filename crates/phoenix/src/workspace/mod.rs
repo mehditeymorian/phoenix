@@ -1,5 +1,6 @@
 //! The window: editors in the middle, tool windows around them, popups above.
 //! `navigate` holds the commands, `view` draws.
+mod data;
 mod git;
 pub mod layout;
 mod navigate;
@@ -29,6 +30,7 @@ pub enum Tool {
     Commit,
     Structure,
     Agent,
+    Database,
     Find,
     Run,
     Debug,
@@ -43,7 +45,7 @@ impl Tool {
         match self {
             Tool::Project | Tool::Commit => Place::LeftTop,
             Tool::Structure => Place::LeftBottom,
-            Tool::Agent => Place::RightTop,
+            Tool::Agent | Tool::Database => Place::RightTop,
             _ => Place::BottomLeft,
         }
     }
@@ -123,6 +125,7 @@ pub enum Overlay {
     Picker(Entity<Picker>),
     Find(Entity<FindDialog>),
     Settings(Entity<SettingsView>),
+    Connect(Entity<crate::database::connect::Connect>),
     Prompt(Prompt),
     Menu(Point<Pixels>, Vec<MenuItem>),
 }
@@ -159,6 +162,9 @@ pub struct Workspace {
     /// Documents that have been shown, by the editor they belong to.
     previews: std::collections::HashMap<EntityId, Entity<Preview>>,
     closed: Vec<PathBuf>,
+    data: Entity<crate::database::panel::DatabasePanel>,
+    consoles: std::collections::HashMap<String, WeakEntity<crate::database::view::Console>>,
+    waiting_menu: Option<(Point<Pixels>, Vec<MenuItem>)>,
     shift_down: Option<Instant>,
     shift_tap: Option<Instant>,
     agent_waiting: bool,
@@ -212,6 +218,12 @@ impl Workspace {
             });
         })
         .detach();
+        let databases = project.read(cx).databases.clone().unwrap_or_else(|| {
+            let databases = cx.new(|cx| crate::database::Databases::new(&project, cx));
+            project.update(cx, |p, _| p.databases = Some(databases.clone()));
+            databases
+        });
+        let data = cx.new(|cx| crate::database::panel::DatabasePanel::new(databases, weak.clone(), window, cx));
         let mut tools = Tools::default();
         if has_root {
             tools.show(Tool::Project);
@@ -245,6 +257,9 @@ impl Workspace {
             recent: Vec::new(),
             previews: Default::default(),
             closed: Vec::new(),
+            data,
+            consoles: Default::default(),
+            waiting_menu: None,
             shift_down: None,
             shift_tap: None,
             agent_waiting: false,

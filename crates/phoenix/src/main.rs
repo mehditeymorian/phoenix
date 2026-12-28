@@ -2,10 +2,12 @@
 mod agent;
 mod assets;
 mod buffer;
+mod database;
 mod dialogs;
 mod diff;
 mod editor;
 mod editor_view;
+mod grid;
 mod keymap;
 mod log_panel;
 mod markdown;

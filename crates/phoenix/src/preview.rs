@@ -20,7 +20,7 @@ pub enum Shown {
 }
 
 pub fn has_preview(path: &Path) -> bool {
-    matches!(path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref(), Some("md" | "markdown" | "mdx" | "svg"))
+    matches!(path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref(), Some("md" | "markdown" | "mdx" | "svg" | "csv" | "tsv"))
 }
 
 pub fn is_picture(path: &Path) -> bool {
@@ -35,6 +35,8 @@ pub struct Preview {
     document: Rc<Document>,
     list: ListState,
     pub shown: Shown,
+    /// Tables of comma separated values have a view of their own.
+    table: Option<Entity<crate::database::view::CsvView>>,
     waiting: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -59,8 +61,10 @@ impl Preview {
             }),
         ];
         let path = buffer.read(cx).path.clone().unwrap_or_default();
+        let is_table = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv") || e.eq_ignore_ascii_case("tsv"));
+        let table = is_table.then(|| cx.new(|cx| crate::database::view::CsvView::new(buffer.clone(), cx)));
         let list = ListState::new(0, ListAlignment::Top, px(400.));
-        let mut this = Self { buffer, project, workspace, path, document: Rc::new(Document { blocks: Vec::new() }), list, shown, waiting: Task::ready(()), _subscriptions: subscriptions };
+        let mut this = Self { buffer, project, workspace, path, document: Rc::new(Document { blocks: Vec::new() }), list, shown, table, waiting: Task::ready(()), _subscriptions: subscriptions };
         this.read(cx);
         this
     }
@@ -70,7 +74,7 @@ impl Preview {
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
-        if !self.is_svg() {
+        if !self.is_svg() && self.table.is_none() {
             let packs = self.project.read(cx).packs.clone();
             let document = markdown::parse(self.buffer.read(cx).text(), Some(&packs));
             let at = self.list.logical_scroll_top();
@@ -113,6 +117,9 @@ impl Preview {
 impl Render for Preview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
+        if let Some(table) = &self.table {
+            return div().size_full().child(table.clone());
+        }
         if self.is_svg() {
             let image = Image::from_bytes(ImageFormat::SVG, self.buffer.read(cx).text().as_bytes().to_vec());
             return div().size_full().p(px(24.)).flex().items_center().justify_center().bg(theme.editor).child(img(std::sync::Arc::new(image)).max_w(relative(1.)).max_h(relative(1.)).object_fit(ObjectFit::Contain));

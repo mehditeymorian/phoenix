@@ -40,7 +40,7 @@ impl Render for Chip {
     }
 }
 
-const STRIPES: [(Tool, &str, &str); 10] = [
+const STRIPES: [(Tool, &str, &str); 11] = [
     (Tool::Project, "folder", "Project"),
     (Tool::Commit, "commit", "Commit"),
     (Tool::Structure, "structure", "Structure"),
@@ -51,6 +51,7 @@ const STRIPES: [(Tool, &str, &str); 10] = [
     (Tool::Git, "branch", "Git Log"),
     (Tool::Terminal, "terminal", "Terminal"),
     (Tool::Agent, "agent", "Agent"),
+    (Tool::Database, "database", "Database"),
 ];
 
 impl Workspace {
@@ -66,6 +67,7 @@ impl Workspace {
             Tool::Git => Box::new(GitTool),
             Tool::Terminal => Box::new(TerminalTool),
             Tool::Agent => Box::new(AgentTool),
+            Tool::Database => Box::new(DatabaseTool),
         }
     }
 
@@ -679,6 +681,7 @@ impl Workspace {
             Tool::Commit => self.commit.clone().into_any_element(),
             Tool::Structure => self.structure.clone().into_any_element(),
             Tool::Agent => self.agent.clone().into_any_element(),
+            Tool::Database => self.data.clone().into_any_element(),
             Tool::Find => self.find.clone().into_any_element(),
             Tool::Debug => self.debug.clone().into_any_element(),
             Tool::Problems => self.problems.clone().into_any_element(),
@@ -867,6 +870,7 @@ impl Workspace {
         let (content, top) = match overlay {
             Overlay::Picker(picker) => (picker.clone().into_any_element(), 0.13),
             Overlay::Find(dialog) => (dialog.clone().into_any_element(), 0.09),
+            Overlay::Connect(view) => (view.clone().into_any_element(), 0.12),
             Overlay::Settings(view) => (view.clone().into_any_element(), 0.1),
             Overlay::Prompt(prompt) => (self.render_prompt(prompt, cx).into_any_element(), 0.24),
             Overlay::Menu(..) => return None,
@@ -1033,6 +1037,8 @@ impl Workspace {
             ProblemsTool => |t, w, cx| t.toggle_tool(Tool::Problems, w, cx);
             GitTool => |t, w, cx| t.toggle_tool(Tool::Git, w, cx);
             TerminalTool => |t, w, cx| t.toggle_tool(Tool::Terminal, w, cx);
+            DatabaseTool => |t, w, cx| t.toggle_tool(Tool::Database, w, cx);
+            crate::database::RunStatement => |t, w, cx| t.run_sql_file(w, cx);
             AgentTool => |t, w, cx| t.toggle_tool(Tool::Agent, w, cx);
             NewTerminal => |t, w, cx| t.new_terminal(None, w, cx);
             HideTools => |t, _w, cx| { t.tools.hide_all(); t.save_session(cx); cx.notify() };
@@ -1080,6 +1086,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((at, items)) = self.waiting_menu.take() {
+            self.show_menu(at, items, window, cx);
+        }
         let theme = Theme::of(cx).clone();
         let quiet = self.project.read(cx).root.is_none();
         let stripe = || div().w(px(40.)).flex_none().h_full().flex().flex_col().items_center().gap(px(4.));
