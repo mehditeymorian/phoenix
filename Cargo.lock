@@ -3855,7 +3855,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -3879,7 +3879,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3904,7 +3904,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-db"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "mysql",

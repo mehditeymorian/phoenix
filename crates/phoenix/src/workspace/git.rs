@@ -179,7 +179,7 @@ impl Workspace {
     // ---------------------------------------------------------------- stashes
 
     pub fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt("Stash all changes", "", "Stash", window, cx, |w, message, _, cx| w.git_do("Changes stashed", move |r| r.stash(message.trim()), cx));
+        self.prompt("Stash all changes, with a name if you like", "", "Stash", window, cx, |w, message, _, cx| w.git_do("Changes stashed", move |r| r.stash(message.trim()), cx));
     }
 
     pub fn unstash(&mut self, window: &mut Window, cx: &mut Context<Self>) {

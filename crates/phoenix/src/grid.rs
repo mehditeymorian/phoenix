@@ -370,6 +370,8 @@ impl Grid {
                     window.focus(&this.focus, cx);
                     this.select(row, c, event.modifiers.shift, cx);
                     if event.click_count == 2 {
+                        // Or the grid around it takes the focus back from the field that opens.
+                        window.prevent_default();
                         this.edit(None, window, cx);
                     }
                 }))
