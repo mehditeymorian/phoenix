@@ -1,6 +1,6 @@
 id = "javascript"
 name = "JavaScript"
-version = "0.1.0"
+version = "0.2.0"
 grammar = "javascript"
 extensions = ["js", "mjs", "cjs", "jsx"]
 filenames = []
@@ -9,6 +9,14 @@ color = "#D9B23A"
 line_comment = "//"
 block_comment = ["/*", "*/"]
 indent = 2
+
+[profile]
+file = "node --cpu-prof --cpu-prof-dir={out} {file}"
+
+[[run]]
+kind = "file"
+label = "{file_name}"
+command = "node {file}"
 
 [[run]]
 kind = "test"

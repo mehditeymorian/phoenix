@@ -17,6 +17,50 @@ pub struct Config {
     pub symbol: String,
 }
 
+/// The command that runs a configuration under its language's profiler, leaving files in `out`.
+pub fn profile_command(manifest: &Manifest, config: &Config, out: &Path) -> Option<String> {
+    let template = manifest.profile.get(&config.kind)?;
+    let pack = crate::paths::packs_dir().join(&manifest.id);
+    Some(fill(&with_places(template, &pack, out), &config.cwd, config.file.as_deref(), &config.symbol, true))
+}
+
+pub fn coverage_command(manifest: &Manifest, root: &Path, out: &Path) -> Option<String> {
+    let pack = crate::paths::packs_dir().join(&manifest.id);
+    Some(fill(&with_places(&manifest.coverage.as_ref()?.command, &pack, out), root, None, "", true))
+}
+
+fn with_places(template: &str, pack: &Path, out: &Path) -> String {
+    template.replace("{pack}", &shell_quote(&pack.to_string_lossy())).replace("{out}", &shell_quote(&out.to_string_lossy()))
+}
+
+/// How often each line ran, by file as the report names it. Lines that cannot run are not listed.
+pub fn read_coverage(folder: &Path) -> std::collections::BTreeMap<String, std::collections::BTreeMap<u32, u64>> {
+    let mut out: std::collections::BTreeMap<String, std::collections::BTreeMap<u32, u64>> = Default::default();
+    // Go: `module/file.go:10.2,12.16 3 1`.
+    for line in std::fs::read_to_string(folder.join("cover.out")).unwrap_or_default().lines().skip(1) {
+        let parse = || {
+            let (file, rest) = line.rsplit_once(':')?;
+            let mut parts = rest.split([',', ' ', '.']);
+            let (from, _, to, _, _, count) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            Some((file.to_string(), from.parse::<u32>().ok()?, to.parse::<u32>().ok()?, count.parse::<u64>().ok()?))
+        };
+        let Some((file, from, to, count)) = parse() else { continue };
+        let lines = out.entry(file).or_default();
+        (from..=to).for_each(|l| { let c = lines.entry(l - 1).or_default(); *c = (*c).max(count); });
+    }
+    let mut file = String::new();
+    for line in std::fs::read_to_string(folder.join("lcov.info")).unwrap_or_default().lines() {
+        if let Some(name) = line.strip_prefix("SF:") {
+            file = name.to_string();
+        } else if let Some((at, count)) = line.strip_prefix("DA:").and_then(|d| d.split_once(',')) {
+            if let (Ok(at), Ok(count)) = (at.parse::<u32>(), count.split(',').next().unwrap_or("0").parse::<u64>()) {
+                out.entry(file.clone()).or_default().insert(at.saturating_sub(1), count);
+            }
+        }
+    }
+    out
+}
+
 /// Fills `{file}`, `{dir}`, `{name}`, `{rel_dir}`, `{stem}`, `{root}` and `{tmp}`.
 pub fn fill(template: &str, root: &Path, file: Option<&Path>, name: &str, quote: bool) -> String {
     let quoted = |text: &str| if quote { shell_quote(text) } else { text.to_string() };

@@ -255,6 +255,7 @@ impl Workspace {
         let has_repo = project.repo.is_some();
         let run = project.run.clone();
         let debuggable = run.as_ref().is_some_and(|r| project.can_debug(r));
+        let measurable = run.as_ref().is_some_and(|r| self.can_profile(r, cx));
         let running = project.debug.is_some() || self.runs.get(self.run).is_some_and(|r| r.read(cx).is_running());
         let widget = |id: &'static str| {
             div().id(id).h(px(28.)).px(px(8.)).flex().flex_none().items_center().gap(px(6.)).rounded(px(7.)).cursor_pointer().text_size(px(13.)).hover(|s| s.bg(theme.hover))
@@ -318,6 +319,7 @@ impl Workspace {
                         d.child(icon_button("run", "play", "Run", cx).child(div().absolute().child(icon("play", theme.added))).on_click(cx.listener(|this, _, window, cx| this.run_selected(false, window, cx))))
                     })
                     .when(debuggable, |d| d.child(icon_button("debug", "bug", "Debug", cx).on_click(cx.listener(|this, _, window, cx| this.run_selected(true, window, cx)))))
+                    .when(measurable, |d| d.child(icon_button("profile", "gauge", "Profile", cx).on_click(cx.listener(|this, _, window, cx| this.profile_selected(window, cx)))))
                     .when(running, |d| d.child(icon_button("stop-run", "stop", "Stop", cx).child(div().absolute().child(icon("stop", theme.error))).on_click(cx.listener(|this, _, _, cx| this.stop_run(cx)))))
                     .child(div().w(px(10.)))
                     .child(icon_button("search", "search", "Search Everywhere (Shift twice)", cx).on_click(cx.listener(|this, _, window, cx| this.search_everywhere(0, window, cx))))
@@ -882,6 +884,7 @@ impl Workspace {
         let (content, top) = match overlay {
             Overlay::Picker(picker) => (picker.clone().into_any_element(), 0.13),
             Overlay::Find(dialog) => (dialog.clone().into_any_element(), 0.09),
+            Overlay::Breakpoint(view) => (view.clone().into_any_element(), 0.2),
             Overlay::Connect(view) => (view.clone().into_any_element(), 0.12),
             Overlay::Settings(view) => (view.clone().into_any_element(), 0.1),
             Overlay::Prompt(prompt) => (self.render_prompt(prompt, cx).into_any_element(), 0.24),
@@ -1018,6 +1021,13 @@ impl Workspace {
             DebugHere => |t, w, cx| t.run_here(true, w, cx);
             ChooseRun => |t, w, cx| t.choose_run(w, cx);
             StopRun => |t, _w, cx| t.stop_run(cx);
+            ProfileSelected => |t, w, cx| t.profile_selected(w, cx);
+            OpenProfile => |t, w, cx| t.open_profile(w, cx);
+            RunCoverage => |t, w, cx| t.run_coverage(w, cx);
+            ClearMarks => |t, _w, cx| t.clear_marks(cx);
+            AttachToProcess => |t, w, cx| t.attach_to_process(w, cx);
+            RunToCursor => |t, _w, cx| t.run_to_cursor(cx);
+            EditBreakpoint => |t, w, cx| if let (Some(e), Some(path)) = (t.active_editor(), t.active_path(cx)) { let line = e.read(cx).position(cx).line; let b = t.project.read(cx).breakpoints_in(&path).get(&line).cloned().unwrap_or_default(); t.edit_breakpoint(path, line, b, w, cx) };
             Resume => |t, _w, cx| t.project.update(cx, |p, cx| p.debug_step("continue", cx));
             StepOver => |t, _w, cx| t.project.update(cx, |p, cx| p.debug_step("next", cx));
             StepInto => |t, _w, cx| t.project.update(cx, |p, cx| p.debug_step("stepIn", cx));

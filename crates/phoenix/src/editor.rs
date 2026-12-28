@@ -41,6 +41,7 @@ pub enum EditorEvent {
     Moved,
     /// Clicks in the gutter and on code that the workspace answers.
     ToggleBreakpoint(u32),
+    BreakpointMenu(u32, Point<Pixels>),
     RunMenu(u32, Point<Pixels>),
     GoToDefinition,
     ShowChange,
@@ -104,6 +105,10 @@ pub struct Editor {
     pub paused_line: Option<u32>,
     /// Coloured stretches of lines, set by views that build on the editor: (lines, colour, current).
     pub bands: Vec<(Range<u32>, Hsla, bool)>,
+    /// Words after the end of a line: values while debugging, costs from a profile.
+    pub notes: std::collections::BTreeMap<u32, Vec<(String, Hsla)>>,
+    /// How often each line ran, from the last coverage run.
+    pub coverage: std::collections::BTreeMap<u32, u64>,
     pub hover_line: Option<u32>,
     pub blink_on: bool,
     focused: bool,
@@ -167,6 +172,8 @@ impl Editor {
             blame: None,
             paused_line: None,
             bands: Vec::new(),
+            notes: Default::default(),
+            coverage: Default::default(),
             hover_line: None,
             blink_on: true,
             focused: false,
@@ -225,6 +232,8 @@ impl Editor {
                 self.folded.retain(|f| f.1 < limit);
                 self.matches.clear();
                 self.blame = None;
+                self.notes.clear();
+                self.coverage.clear();
                 cx.emit(EditorEvent::Changed);
                 self.refresh_hints(cx);
             }
@@ -1168,8 +1177,27 @@ impl Editor {
         let problem = self.buffer.read(cx).diagnostic_at(position).map(|d| d.message.clone());
         let Some(project) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
         let buffer = self.buffer.clone();
+        // While stopped, a name under the pointer means its value.
+        let stopped = project.read(cx).debug.as_ref().filter(|d| d.paused.is_some()).map(|d| (d.session.clone(), d.frames.get(d.frame).map(|f| f.id)));
+        let name = {
+            let b = buffer.read(cx);
+            let word = b.word_at(offset);
+            let start = b.text()[..word.start].rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).map_or(0, |i| i + b.text()[i..].chars().next().unwrap().len_utf8());
+            b.text()[start..word.end].trim_start_matches('.').to_string()
+        };
         self.card_request = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
+            if let Some((session, frame)) = stopped.filter(|_| name.starts_with(|c: char| c.is_alphabetic() || c == '_')) {
+                let answer = ask(|reply| session.evaluate(&name, frame, "hover", reply)).await;
+                if let Ok(Ok(value)) = answer {
+                    let text = format!("```\n{name} = {}\n```\n{}", value.value, value.kind);
+                    let _ = this.update(cx, |this, cx| {
+                        this.card = Some(Card::Doc { at: offset, text });
+                        cx.notify();
+                    });
+                    return;
+                }
+            }
             let session = project.update(cx, |p, cx| if start_server || p.server_running(&buffer, cx) { p.session(&buffer, true, cx) } else { None });
             let doc = match session {
                 Some((server, language, document)) => {

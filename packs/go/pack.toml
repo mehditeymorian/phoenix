@@ -1,6 +1,6 @@
 id = "go"
 name = "Go"
-version = "0.1.0"
+version = "0.2.0"
 grammar = "go"
 extensions = ["go"]
 filenames = []
@@ -31,6 +31,18 @@ transport = "tcp"
 [debugger.launch]
 main = { outputMode = "remote", mode = "debug", program = "{dir}", output = "{tmp}/phoenix-debug", cwd = "{root}" }
 test = { outputMode = "remote", mode = "test", program = "{dir}", output = "{tmp}/phoenix-debug-test", args = ["-test.run", "^{name}$", "-test.v"] }
+
+[profile]
+main = "go run {pack}/profile.go {out} {rel_dir}"
+test = "go test -run '^{name}$' -count=1 -cpuprofile {out}/cpu.pb.gz -memprofile {out}/mem.pb.gz -o {out}/program {rel_dir}"
+bench = "go test -run '^$' -bench '^{name}$' -benchmem -cpuprofile {out}/cpu.pb.gz -memprofile {out}/mem.pb.gz -o {out}/program {rel_dir}"
+
+[coverage]
+command = "go test -coverprofile={out}/cover.out ./..."
+
+[debugger.attach]
+mode = "local"
+processId = "{pid}"
 
 [[run]]
 kind = "main"

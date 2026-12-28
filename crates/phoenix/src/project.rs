@@ -4,7 +4,7 @@ use crate::buffer::{Buffer, BufferEvent};
 use crate::settings::Settings;
 use crate::ui::ask;
 use gpui::*;
-use phoenix_core::dap::{self, Breakpoints, Frame};
+use phoenix_core::dap::{self, Breakpoint, Breakpoints, Frame};
 use phoenix_core::git::{Repo, Status as GitStatus};
 use phoenix_core::vcs::Outcome;
 use phoenix_core::index::{self, Ignored, Index};
@@ -74,6 +74,13 @@ pub struct Project {
     buffers: HashMap<PathBuf, WeakEntity<Buffer>>,
     pub diagnostics: BTreeMap<PathBuf, Vec<Diagnostic>>,
     pub breakpoints: Breakpoints,
+    /// Every breakpoint is ignored for now.
+    pub muted: bool,
+    /// Where Run to Cursor should stop, once.
+    cursor_stop: Option<(PathBuf, u32)>,
+    /// Errors to stop at that the debugger offers: (id, label, on).
+    pub filters: Vec<(String, String, bool)>,
+    pub watches: Vec<String>,
     pub runs: Vec<Config>,
     pub run: Option<Config>,
     pub debug: Option<DebugState>,
@@ -93,6 +100,16 @@ pub struct Project {
 }
 
 impl EventEmitter<ProjectEvent> for Project {}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedDebug {
+    breakpoints: Vec<(PathBuf, BTreeMap<u32, Breakpoint>)>,
+    watches: Vec<String>,
+}
+
+fn debug_file(root: &Path) -> PathBuf {
+    phoenix_core::paths::project_cache(root).join("debug.json")
+}
 
 struct AppHost {
     index: Arc<Index>,
@@ -204,6 +221,10 @@ impl Project {
             buffers: HashMap::new(),
             diagnostics: BTreeMap::new(),
             breakpoints: Breakpoints::new(),
+            muted: false,
+            cursor_stop: None,
+            filters: Vec::new(),
+            watches: Vec::new(),
             runs: Vec::new(),
             run: None,
             debug: None,
@@ -224,6 +245,10 @@ impl Project {
         if let Some(root) = root {
             crate::settings::remember_project(&root);
             project.ignored = Some(Arc::new(Ignored::new(&root)));
+            if let Some(saved) = std::fs::read_to_string(debug_file(&root)).ok().and_then(|t| serde_json::from_str::<SavedDebug>(&t).ok()) {
+                project.breakpoints = saved.breakpoints.into_iter().filter(|b| b.0.exists()).collect();
+                project.watches = saved.watches;
+            }
             project.open_index(root, cx);
         }
         project
@@ -433,6 +458,14 @@ impl Project {
         let relative = self.relative(&path);
         match event {
             BufferEvent::Edited(_) => {
+                // Breakpoints stay on their lines of code, not on their line numbers.
+                let moves = buffer.update(cx, |b, _| std::mem::take(&mut b.moves));
+                if !moves.is_empty() && let Some(lines) = self.breakpoints.get_mut(&path) {
+                    for (after, by) in moves {
+                        *lines = std::mem::take(lines).into_iter().map(|(line, b)| (if line > after { (line as i64 + by).max(after as i64) as u32 } else { line }, b)).collect();
+                    }
+                    self.save_debug();
+                }
                 let text = buffer.read(cx).is_dirty().then(|| buffer.read(cx).text().to_string());
                 {
                     let mut shared = self.shared.0.lock().unwrap();
@@ -765,22 +798,73 @@ impl Project {
 
     // ---------------------------------------------------------------- debugging
 
-    pub fn breakpoints_in(&self, path: &Path) -> BTreeMap<u32, Option<String>> {
+    pub fn breakpoints_in(&self, path: &Path) -> BTreeMap<u32, Breakpoint> {
         self.breakpoints.get(path).cloned().unwrap_or_default()
     }
 
     pub fn toggle_breakpoint(&mut self, path: &Path, line: u32, cx: &mut Context<Self>) {
+        let there = self.breakpoints.get(path).is_some_and(|b| b.contains_key(&line));
+        self.put_breakpoint(path, line, (!there).then(Breakpoint::default), cx);
+    }
+
+    /// Sets, changes or removes one breakpoint.
+    pub fn put_breakpoint(&mut self, path: &Path, line: u32, breakpoint: Option<Breakpoint>, cx: &mut Context<Self>) {
         let lines = self.breakpoints.entry(path.to_path_buf()).or_default();
-        if lines.remove(&line).is_none() {
-            lines.insert(line, None);
+        match breakpoint {
+            Some(breakpoint) => { lines.insert(line, breakpoint); }
+            None => { lines.remove(&line); }
         }
         if lines.is_empty() {
             self.breakpoints.remove(path);
         }
+        self.breakpoints_changed(cx);
+    }
+
+    pub fn breakpoints_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(debug) = &self.debug {
-            debug.session.set_breakpoints(self.breakpoints.clone());
+            debug.session.set_breakpoints(self.effective_breakpoints());
         }
+        self.save_debug();
         cx.emit(ProjectEvent::Debug);
+        cx.notify();
+    }
+
+    pub fn save_debug(&self) {
+        let Some(root) = &self.root else { return };
+        let saved = SavedDebug { breakpoints: self.breakpoints.clone().into_iter().collect(), watches: self.watches.clone() };
+        let _ = std::fs::write(debug_file(root), serde_json::to_string(&saved).unwrap_or_default());
+    }
+
+    /// What the debugger is told: nothing while muted, except where the user wants to run to.
+    fn effective_breakpoints(&self) -> Breakpoints {
+        let mut all = if self.muted { Breakpoints::new() } else { self.breakpoints.clone() };
+        if let Some((path, line)) = &self.cursor_stop {
+            all.entry(path.clone()).or_default().insert(*line, Breakpoint::default());
+        }
+        all
+    }
+
+    pub fn run_to(&mut self, path: &Path, line: u32, cx: &mut Context<Self>) {
+        self.cursor_stop = Some((path.to_path_buf(), line));
+        let all = self.effective_breakpoints();
+        if let Some(debug) = &self.debug {
+            debug.session.set_breakpoints(all);
+        }
+        self.debug_step("continue", cx);
+    }
+
+    pub fn toggle_filter(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.filters.iter_mut().filter(|f| f.0 == id).for_each(|f| f.2 = !f.2);
+        if let Some(debug) = &self.debug {
+            debug.session.set_filters(self.filters.iter().filter(|f| f.2).map(|f| f.0.clone()).collect());
+        }
+        cx.notify();
+    }
+
+    pub fn select_thread(&mut self, thread: i64, cx: &mut Context<Self>) {
+        if let Some(debug) = &self.debug {
+            debug.session.stack(thread, debug.paused.clone().unwrap_or_else(|| "paused".into()));
+        }
         cx.notify();
     }
 
@@ -799,10 +883,31 @@ impl Project {
             return cx.emit(ProjectEvent::Error(format!("{} is not installed.{hint}", debugger.tool.command)));
         }
         let arguments = dap::launch_arguments(&template, &config.cwd, config.file.as_deref(), &config.symbol);
+        self.debug_with(debugger, "launch", arguments, config, cx);
+    }
+
+    /// Joins a program that is already running. Stopping lets it run on.
+    pub fn attach(&mut self, pack: &str, pid: u32, name: String, cx: &mut Context<Self>) {
+        self.stop_debugging(cx);
+        let Some(debugger) = self.packs.manifest(pack).and_then(|m| m.debugger.clone()) else { return };
+        let Some(template) = &debugger.attach else { return };
+        // Adapters want a number, not text.
+        let mut arguments = dap::launch_arguments(template, self.root.as_deref().unwrap_or(Path::new("/")), None, "");
+        for value in arguments.as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
+            if value == "{pid}" {
+                *value = pid.into();
+            }
+        }
+        let config = Config { name, kind: "attach".into(), command: String::new(), cwd: self.root.clone().unwrap_or_else(|| "/".into()), pack: pack.into(), file: None, symbol: String::new() };
+        self.debug_with(debugger, "attach", arguments, config, cx);
+    }
+
+    fn debug_with(&mut self, debugger: phoenix_core::pack::Debugger, request: &'static str, arguments: serde_json::Value, config: Config, cx: &mut Context<Self>) {
         let (sender, mut events) = futures::channel::mpsc::unbounded();
-        let (cwd, breakpoints) = (config.cwd.clone(), self.breakpoints.clone());
+        self.cursor_stop = None;
+        let (cwd, breakpoints) = (config.cwd.clone(), self.effective_breakpoints());
         let start = cx.background_executor().spawn(async move {
-            dap::Session::start(&debugger, arguments, &cwd, breakpoints, move |event| {
+            dap::Session::start(&debugger, request, arguments, &cwd, breakpoints, move |event| {
                 let _ = sender.unbounded_send(event);
             })
         });
@@ -840,6 +945,12 @@ impl Project {
                 }
             }
             dap::Event::Stopped { reason, thread, frames } => {
+                if self.cursor_stop.take().is_some() {
+                    let all = self.effective_breakpoints();
+                    if let Some(debug) = &self.debug {
+                        debug.session.set_breakpoints(all);
+                    }
+                }
                 if let Some(debug) = &mut self.debug {
                     // Start at the first frame inside the project, not in a runtime function.
                     let root = self.root.as_deref();
@@ -853,7 +964,19 @@ impl Project {
                     (debug.paused, debug.thread, debug.frames, debug.frame) = (Some(reason), thread, frames, frame);
                 }
             }
-            dap::Event::Verified { .. } => {}
+            dap::Event::Refused { path, lines } => {
+                let places = lines.iter().map(|(l, _)| (l + 1).to_string()).collect::<Vec<_>>().join(", ");
+                let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                cx.emit(ProjectEvent::Notice(format!("The program cannot stop at {name}:{places}. {}", lines[0].1)));
+            }
+            dap::Event::Filters(filters) => {
+                // The user's earlier choices win over the debugger's defaults.
+                let old = std::mem::take(&mut self.filters);
+                self.filters = filters.into_iter().map(|(id, label, on)| { let on = old.iter().find(|f| f.0 == id).map_or(on, |f| f.2); (id, label, on) }).collect();
+                if let Some(debug) = &self.debug {
+                    debug.session.set_filters(self.filters.iter().filter(|f| f.2).map(|f| f.0.clone()).collect());
+                }
+            }
             dap::Event::Finished { message } => {
                 self.debug = None;
                 match message {

@@ -79,6 +79,8 @@ pub struct Buffer {
     pub runnables: Vec<Runnable>,
     pub folds: Vec<(u32, u32)>,
     crlf: bool,
+    /// Lines added or removed since last asked, as (after this line, how many).
+    pub moves: Vec<(u32, i64)>,
     analysis: Task<()>,
 }
 
@@ -118,6 +120,7 @@ impl Buffer {
             runnables: Vec::new(),
             folds: Vec::new(),
             crlf,
+            moves: Vec::new(),
             analysis: Task::ready(()),
         };
         // Small files are coloured before their first frame; large ones a moment later.
@@ -301,6 +304,7 @@ impl Buffer {
             }
             // Keep marks beside their lines until fresh ones arrive.
             if line_delta != 0 {
+                self.moves.push((from.0 as u32, line_delta));
                 let moved = |line: u32| if line as usize > from.0 { (line as i64 + line_delta).max(0) as u32 } else { line };
                 for item in &mut self.diagnostics {
                     item.start.line = moved(item.start.line);

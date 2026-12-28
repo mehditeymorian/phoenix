@@ -309,6 +309,7 @@ impl Element for EditorElement {
                     let origin = point(layout.text_left - px(layout.scroll.x), layout.row_top(layout.first_row + i));
                     let _ = row.shaped.paint(origin, layout.line_height, TextAlign::Left, None, window, cx);
                 }
+                self.paint_notes(&layout, window, cx);
                 self.paint_carets(&layout, focused, &theme, window, cx);
             });
             if self.editor.read(cx).mode == Mode::Code {
@@ -321,6 +322,29 @@ impl Element for EditorElement {
 }
 
 impl EditorElement {
+    /// Values and costs, a little after the end of their line.
+    fn paint_notes(&self, layout: &Layout, window: &mut Window, cx: &mut App) {
+        let editor = self.editor.read(cx);
+        if editor.notes.is_empty() {
+            return;
+        }
+        let size = px(Settings::of(cx).font_size - 1.);
+        let mut work = Vec::new();
+        for (i, row) in layout.rows.iter().enumerate() {
+            let mut x = layout.text_left - px(layout.scroll.x) + row.shaped.width + layout.char_width * 3.;
+            for (text, color) in editor.notes.get(&row.line).into_iter().flatten() {
+                let run = TextRun { len: text.len(), font: Font { style: FontStyle::Italic, ..code_font() }, color: *color, background_color: None, underline: None, strikethrough: None };
+                let shaped = window.text_system().shape_line(text.clone().into(), size, &[run], None);
+                let width = shaped.width;
+                work.push((shaped, point(x, layout.row_top(layout.first_row + i))));
+                x += width + layout.char_width * 3.;
+            }
+        }
+        for (shaped, at) in work {
+            let _ = shaped.paint(at, layout.line_height, TextAlign::Left, None, window, cx);
+        }
+    }
+
     /// Everything behind the text.
     fn paint_back(&self, layout: &Layout, focused: bool, theme: &Theme, window: &mut Window, cx: &mut App) {
         let editor = self.editor.read(cx);
@@ -472,11 +496,18 @@ impl EditorElement {
                     work.push((window.text_system().shape_line(text, px(11.), &[run], None), point(layout.bounds.left() + px(10.), top)));
                 }
             }
-            let set = breakpoints.contains_key(&row.line);
-            if set {
+            let breakpoint = breakpoints.get(&row.line);
+            let set = breakpoint.is_some_and(|b| b.on);
+            if let Some(ran) = editor.coverage.get(&row.line) {
+                let color = if *ran > 0 { theme.added } else { theme.error };
+                window.paint_quad(fill(Bounds::new(point(layout.bounds.left(), top), size(px(3.), layout.line_height)), color.opacity(0.75)));
+            }
+            if let Some(b) = breakpoint {
                 let width = px(9.) + layout.char_width * (row.line + 1).to_string().len().max(2) as f32;
                 let pill = Bounds::new(point(numbers_right - width + px(4.), top + px(2.)), size(width + px(2.), layout.line_height - px(4.)));
-                window.paint_quad(quad(pill, px(5.), theme.error, px(0.), theme.error, BorderStyle::Solid));
+                // Hollow when off, amber when it waits for something.
+                let color = if b.is_plain() { theme.error } else { theme.warning };
+                window.paint_quad(quad(pill, px(5.), if b.on { color } else { gpui::transparent_black() }, px(if b.on { 0. } else { 1. }), color, BorderStyle::Solid));
             }
             let color = if set { gpui::white() } else if row.line == current { theme.text } else { theme.faint };
             let text: SharedString = (row.line + 1).to_string().into();
@@ -592,6 +623,8 @@ impl EditorElement {
                             cx.emit(EditorEvent::ShowChange);
                         } else if x > layout.text_left - px(20.) {
                             e.toggle_fold_at(line, cx);
+                        } else if event.button == MouseButton::Right {
+                            cx.emit(EditorEvent::BreakpointMenu(line, event.position));
                         } else if x > layout.text_left - px(38.) && runnable {
                             cx.emit(EditorEvent::RunMenu(line, event.position));
                         } else if event.button == MouseButton::Left {

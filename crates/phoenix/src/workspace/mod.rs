@@ -1,6 +1,7 @@
 //! The window: editors in the middle, tool windows around them, popups above.
 //! `navigate` holds the commands, `view` draws.
 mod data;
+mod debug;
 mod git;
 pub mod layout;
 mod navigate;
@@ -13,6 +14,7 @@ use crate::diff::{DiffEvent, DiffView};
 use crate::editor::{Editor, EditorEvent, Mode};
 use self::layout::{Node, Place, SavedPane, SavedTab, Session, Tools};
 use crate::log_panel::LogPanel;
+use crate::debug_panel::DebugPanel;
 use crate::panels::*;
 use crate::picker::{Dismissed, Picker, Source};
 use crate::preview::{Picture, Preview, Shown};
@@ -129,6 +131,7 @@ pub enum Overlay {
     Picker(Entity<Picker>),
     Find(Entity<FindDialog>),
     Settings(Entity<SettingsView>),
+    Breakpoint(Entity<crate::debug_panel::BreakpointEdit>),
     Connect(Entity<crate::database::connect::Connect>),
     Prompt(Prompt),
     Menu(Point<Pixels>, Vec<MenuItem>),
@@ -168,6 +171,9 @@ pub struct Workspace {
     closed: Vec<PathBuf>,
     data: Entity<crate::database::panel::DatabasePanel>,
     consoles: std::collections::HashMap<String, WeakEntity<crate::database::view::Console>>,
+    /// The profile whose costs are shown beside code: it and the measure.
+    costs: Option<(Rc<phoenix_core::profile::Profile>, usize)>,
+    covered: std::collections::BTreeMap<String, std::collections::BTreeMap<u32, u64>>,
     pub plugins: Entity<crate::plugins::Plugins>,
     plugin_panels: std::collections::HashMap<u32, Entity<crate::plugins::PluginPanel>>,
     /// Told when a popup closes, whatever closed it.
@@ -249,7 +255,7 @@ impl Workspace {
             find: cx.new(|_| FindPanel::new(project.clone(), weak.clone())),
             problems: cx.new(|cx| ProblemsPanel::new(project.clone(), weak.clone(), cx)),
             log: cx.new(|cx| LogPanel::new(project.clone(), weak.clone(), window, cx)),
-            debug: cx.new(|cx| DebugPanel::new(project.clone(), window, cx)),
+            debug: cx.new(|cx| DebugPanel::new(project.clone(), weak.clone(), window, cx)),
             agent: cx.new(|cx| AgentPanel::new(project.clone(), weak.clone(), window, cx)),
             project,
             panes: vec![Pane::default()],
@@ -273,6 +279,8 @@ impl Workspace {
             closed: Vec::new(),
             data,
             consoles: Default::default(),
+            costs: None,
+            covered: Default::default(),
             plugins,
             plugin_panels: Default::default(),
             on_dismiss: None,
@@ -449,6 +457,12 @@ impl Workspace {
         let project = self.project.downgrade();
         let editor = cx.new(|cx| Editor::new(buffer, Some(project), Mode::Code, window, cx));
         cx.subscribe_in(&editor, window, Self::on_editor_event).detach();
+        if self.costs.is_some() {
+            self.mark_costs(&editor, cx);
+        }
+        if !self.covered.is_empty() {
+            self.mark_coverage(&editor, cx);
+        }
         let pane = &mut self.panes[self.pane];
         pane.find = None;
         let tab = Tab::Editor { editor: editor.clone(), path, preview };
@@ -486,6 +500,11 @@ impl Workspace {
                 if let Some(path) = path {
                     self.project.update(cx, |p, cx| p.toggle_breakpoint(&path, *line, cx));
                     editor.update(cx, |_, cx| cx.notify());
+                }
+            }
+            EditorEvent::BreakpointMenu(line, at) => {
+                if let Some(path) = path {
+                    self.breakpoint_menu(path, *line, *at, window, cx);
                 }
             }
             EditorEvent::RunMenu(line, at) => self.run_menu(editor, *line, *at, window, cx),

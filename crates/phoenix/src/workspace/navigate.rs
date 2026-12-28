@@ -416,7 +416,18 @@ impl Workspace {
         let line = editor.read(cx).position(cx).line;
         match self.config_at(&editor, line, cx) {
             Some(config) => self.run_config(config, debug, window, cx),
-            None => self.show_toast("Nothing to run at the caret".into(), false, cx),
+            None => {
+                // A script as a whole can still run.
+                let whole = {
+                    let buffer = editor.read(cx).buffer.read(cx);
+                    let root = self.project.read(cx).root.clone().or_else(|| buffer.path.as_ref()?.parent().map(Path::to_path_buf));
+                    root.and_then(|r| run::for_symbol(buffer.manifest.as_ref()?, "file", &r, buffer.path.as_ref()?, ""))
+                };
+                match whole {
+                    Some(config) => self.run_config(config, debug, window, cx),
+                    None => self.show_toast("Nothing to run at the caret".into(), false, cx),
+                }
+            }
         }
     }
 
@@ -426,6 +437,10 @@ impl Workspace {
             let config = config.clone();
             move |w, window, cx| w.run_config(config.clone(), false, window, cx)
         })];
+        if self.can_profile(&config, cx) {
+            let config = config.clone();
+            items.push(MenuItem::new(format!("Profile {}", config.name), move |w, window, cx| w.profile_config(config.clone(), window, cx)));
+        }
         if self.project.read(cx).can_debug(&config) {
             items.push(MenuItem::new(format!("Debug {}", config.name), move |w, window, cx| w.run_config(config.clone(), true, window, cx)));
         }

@@ -1,6 +1,6 @@
 id = "python"
 name = "Python"
-version = "0.1.0"
+version = "0.2.0"
 grammar = "python"
 extensions = ["py", "pyi", "pyw"]
 filenames = []
@@ -24,6 +24,20 @@ install = "python3 -m pip install debugpy"
 
 [debugger.launch]
 main = { type = "python", request = "launch", program = "{file}", cwd = "{root}", console = "internalConsole" }
+
+[profile]
+main = "python3 {pack}/profile.py {out} {file}"
+file = "python3 {pack}/profile.py {out} {file}"
+
+[debugger.attach]
+type = "python"
+request = "attach"
+processId = "{pid}"
+
+[[run]]
+kind = "file"
+label = "{file_name}"
+command = "python3 {file}"
 
 [[run]]
 kind = "main"

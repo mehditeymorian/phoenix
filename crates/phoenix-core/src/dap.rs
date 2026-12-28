@@ -11,8 +11,39 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Breakpoint {
+    pub on: bool,
+    /// Stop only when this is true.
+    pub condition: String,
+    /// Stop from this hit on, such as `10` or `% 5`, in the debugger's own notation.
+    pub hits: String,
+    /// Print this instead of stopping. `{x}` shows a value.
+    pub log: String,
+}
+
+impl Default for Breakpoint {
+    fn default() -> Self {
+        Self { on: true, condition: String::new(), hits: String::new(), log: String::new() }
+    }
+}
+
+impl Breakpoint {
+    pub fn is_plain(&self) -> bool {
+        self.condition.is_empty() && self.hits.is_empty() && self.log.is_empty()
+    }
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.condition.is_empty() { parts.push(format!("if {}", self.condition)) }
+        if !self.hits.is_empty() { parts.push(format!("hit {}", self.hits)) }
+        if !self.log.is_empty() { parts.push(format!("prints {}", self.log)) }
+        parts.join(", ")
+    }
+}
+
 /// Lines (zero-based) with breakpoints, per file.
-pub type Breakpoints = BTreeMap<PathBuf, BTreeMap<u32, Option<String>>>;
+pub type Breakpoints = BTreeMap<PathBuf, BTreeMap<u32, Breakpoint>>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
@@ -36,7 +67,10 @@ pub enum Event {
     Stopped { reason: String, thread: i64, frames: Vec<Frame> },
     Output { text: String, error: bool },
     /// Which breakpoints the adapter accepted.
-    Verified { path: PathBuf, lines: BTreeSet<u32> },
+    /// Breakpoints it refused, with its reason.
+    Refused { path: PathBuf, lines: Vec<(u32, String)> },
+    /// Kinds of errors the debugger can stop at: (id, label, on by itself).
+    Filters(Vec<(String, String, bool)>),
     Finished { message: Option<String> },
 }
 
@@ -51,12 +85,17 @@ pub struct Session {
     done: AtomicBool,
     emit: Box<dyn Fn(Event) + Send + Sync>,
     breakpoints: Mutex<Breakpoints>,
+    filters: Mutex<Vec<String>>,
+    /// Stopping leaves the program running when it was only joined.
+    attached: bool,
 }
 
 impl Session {
     /// Starts the adapter and launches the program. Events arrive through `emit` from other threads.
     pub fn start(
         debugger: &Debugger,
+        // `launch` or `attach`.
+        request: &'static str,
         arguments: Value,
         cwd: &Path,
         breakpoints: Breakpoints,
@@ -96,6 +135,8 @@ impl Session {
             done: AtomicBool::new(false),
             emit: Box::new(emit),
             breakpoints: Mutex::new(breakpoints),
+            filters: Mutex::default(),
+            attached: request == "attach",
         });
         let reading = session.clone();
         std::thread::Builder::new().name("debugger".into()).spawn(move || reading.read(reader))?;
@@ -107,11 +148,16 @@ impl Session {
                 "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true, "supportsRunInTerminalRequest": false
             }),
             move |result| {
-                if let Err(error) = result {
-                    return this.finish(Some(format!("{error:#}")));
-                }
+                let abilities = match result {
+                    Ok(abilities) => abilities,
+                    Err(error) => return this.finish(Some(format!("{error:#}"))),
+                };
+                let text = |v: &Value, key: &str| v[key].as_str().unwrap_or_default().to_string();
+                let filters: Vec<(String, String, bool)> = abilities["exceptionBreakpointFilters"].as_array().into_iter().flatten().map(|f| (text(f, "filter"), text(f, "label"), f["default"] == true)).collect();
+                *this.filters.lock() = filters.iter().filter(|f| f.2).map(|f| f.0.clone()).collect();
+                (this.emit)(Event::Filters(filters));
                 let failed = this.clone();
-                this.request("launch", arguments, move |result| {
+                this.request(request, arguments, move |result| {
                     if let Err(error) = result {
                         failed.finish(Some(format!("{error:#}")));
                     }
@@ -155,7 +201,7 @@ impl Session {
                 for path in files {
                     self.send_breakpoints(&path);
                 }
-                self.request("setExceptionBreakpoints", json!({"filters": []}), |_| {});
+                self.request("setExceptionBreakpoints", json!({"filters": *self.filters.lock()}), |_| {});
                 self.request("configurationDone", json!({}), |_| {});
                 (self.emit)(Event::Running);
             }
@@ -181,7 +227,27 @@ impl Session {
         }
     }
 
-    fn stack(self: &Arc<Self>, thread: i64, reason: String) {
+    pub fn set_filters(&self, filters: Vec<String>) {
+        *self.filters.lock() = filters.clone();
+        self.request("setExceptionBreakpoints", json!({"filters": filters}), |_| {});
+    }
+
+    /// Threads or goroutines: (id, name).
+    pub fn threads(&self, reply: impl FnOnce(Vec<(i64, String)>) + Send + 'static) {
+        self.request("threads", json!({}), move |result| {
+            let list = result.map(|b| b["threads"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
+            reply(list.iter().map(|t| (t["id"].as_i64().unwrap_or(0), t["name"].as_str().unwrap_or_default().to_string())).collect());
+        });
+    }
+
+    /// Changes a variable, or a field or element of one, and gives its new value.
+    pub fn set_variable(&self, container: i64, name: &str, value: &str, reply: impl FnOnce(Result<String>) + Send + 'static) {
+        self.request("setVariable", json!({"variablesReference": container, "name": name, "value": value}), move |result| {
+            reply(result.map(|b| b["value"].as_str().unwrap_or_default().to_string()));
+        });
+    }
+
+    pub fn stack(self: &Arc<Self>, thread: i64, reason: String) {
         let this = self.clone();
         self.request("stackTrace", json!({"threadId": thread, "startFrame": 0, "levels": 60}), move |result| {
             let frames = result
@@ -241,22 +307,27 @@ impl Session {
         let lines = self.breakpoints.lock().get(path).cloned().unwrap_or_default();
         let list: Vec<Value> = lines
             .iter()
-            .map(|(line, condition)| match condition {
-                Some(condition) => json!({"line": line + 1, "condition": condition}),
-                None => json!({"line": line + 1}),
+            .filter(|(_, b)| b.on)
+            .map(|(line, b)| {
+                let mut entry = json!({"line": line + 1});
+                for (key, value) in [("condition", &b.condition), ("hitCondition", &b.hits), ("logMessage", &b.log)] {
+                    if !value.is_empty() {
+                        entry[key] = json!(value);
+                    }
+                }
+                entry
             })
             .collect();
+        let asked: Vec<u32> = lines.iter().filter(|(_, b)| b.on).map(|(l, _)| *l).collect();
         let (this, path) = (self.clone(), path.to_path_buf());
         self.request("setBreakpoints", json!({"source": {"path": path}, "breakpoints": list}), move |result| {
             if let Ok(body) = result {
-                let verified = body["breakpoints"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|b| b["verified"] == true)
-                    .filter_map(|b| Some(b["line"].as_u64()? as u32 - 1))
-                    .collect();
-                (this.emit)(Event::Verified { path, lines: verified });
+                // Answers come in the order asked. Some adapters verify later, and then give no reason.
+                let answers = body["breakpoints"].as_array().cloned().unwrap_or_default();
+                let refused: Vec<(u32, String)> = asked.iter().zip(&answers).filter(|(_, a)| a["verified"] == false).filter_map(|(line, a)| Some((*line, a["message"].as_str()?.to_string()))).collect();
+                if !refused.is_empty() {
+                    (this.emit)(Event::Refused { path, lines: refused });
+                }
             }
         });
     }
@@ -295,9 +366,9 @@ impl Session {
         });
     }
 
-    pub fn evaluate(&self, expression: &str, frame: Option<i64>, reply: impl FnOnce(Result<Variable>) + Send + 'static) {
+    pub fn evaluate(&self, expression: &str, frame: Option<i64>, context: &str, reply: impl FnOnce(Result<Variable>) + Send + 'static) {
         let name = expression.to_string();
-        self.request("evaluate", json!({"expression": expression, "frameId": frame, "context": "repl"}), move |result| {
+        self.request("evaluate", json!({"expression": expression, "frameId": frame, "context": context}), move |result| {
             reply(result.map(|body| Variable {
                 name,
                 value: body["result"].as_str().unwrap_or_default().to_string(),
@@ -309,7 +380,7 @@ impl Session {
 
     pub fn stop(self: &Arc<Self>) {
         let this = self.clone();
-        self.request("disconnect", json!({"terminateDebuggee": true}), move |_| this.finish(None));
+        self.request("disconnect", json!({"terminateDebuggee": !self.attached}), move |_| this.finish(None));
         let this = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(2));

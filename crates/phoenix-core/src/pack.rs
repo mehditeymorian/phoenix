@@ -44,6 +44,11 @@ pub struct Manifest {
     pub debugger: Option<Debugger>,
     #[serde(default)]
     pub run: Vec<RunTemplate>,
+    /// Commands by run kind that leave profiles in `{out}`.
+    #[serde(default)]
+    pub profile: HashMap<String, String>,
+    #[serde(default)]
+    pub coverage: Option<Coverage>,
     /// Finds run configurations without opening a file, for example a `package.json` script list.
     #[serde(default)]
     pub tasks: Vec<TaskSource>,
@@ -80,6 +85,15 @@ pub struct Debugger {
     /// Launch arguments by run kind (`main`, `test`), with the same placeholders as run templates.
     #[serde(default)]
     pub launch: HashMap<String, toml::Value>,
+    /// Arguments for joining a running program, given as `{pid}`.
+    #[serde(default)]
+    pub attach: Option<toml::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Coverage {
+    /// Leaves `cover.out` in Go's format, or `lcov.info`, in `{out}`.
+    pub command: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

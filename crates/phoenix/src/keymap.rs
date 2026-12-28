@@ -12,7 +12,8 @@ actions!(
         ShowDiff, Annotate, FileHistory, ProjectTool, CommitTool, StructureTool, FindTool, RunTool, DebugTool, ProblemsTool, GitTool, TerminalTool,
         AgentTool, ToggleBreakpoint, Resume, StepOver, StepInto, StepOut, SplitRight, ToggleTheme, AskAgent, HideTools, LanguagePacks, Engines,
         BiggerText, SmallerText, NewTerminal, SelectInProject, Fetch, MergeBranch, RebaseBranch, Stash, Unstash, ResolveConflicts, CompareWithBranch,
-        CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview, DatabaseTool, PluginsPage
+        CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview, DatabaseTool, PluginsPage, ProfileSelected, OpenProfile, RunCoverage, ClearMarks,
+        AttachToProcess, RunToCursor, EditBreakpoint
     ]
 );
 
@@ -71,7 +72,14 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "Run", "Debug What Is Under the Caret", DebugHere;
         "Run", "Choose What to Run", ChooseRun;
         "Run", "Stop", StopRun;
+        "Run", "Profile", ProfileSelected;
+        "Run", "Open Profile", OpenProfile;
+        "Run", "Run Tests with Coverage", RunCoverage;
+        "Run", "Clear Costs and Coverage from the Editor", ClearMarks;
+        "Run", "Attach to Process", AttachToProcess;
         "Run", "Toggle Breakpoint", ToggleBreakpoint;
+        "Run", "Edit Breakpoint", EditBreakpoint;
+        "Run", "Run to Cursor", RunToCursor;
         "Run", "Resume", Resume;
         "Run", "Step Over", StepOver;
         "Run", "Step Into", StepInto;
@@ -284,6 +292,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("f8", StepOver, None),
         KeyBinding::new("f7", StepInto, Some("Workspace")),
         KeyBinding::new("shift-f8", StepOut, None),
+        KeyBinding::new("alt-f9", RunToCursor, None),
+        KeyBinding::new(cmd!("shift-f8"), EditBreakpoint, code),
         KeyBinding::new("shift-f10", RunSelected, None),
         KeyBinding::new("shift-f9", DebugSelected, None),
         KeyBinding::new(cmd!("f2"), StopRun, None),
