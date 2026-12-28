@@ -209,6 +209,10 @@ impl Session {
                 let thread = body["threadId"].as_i64().unwrap_or(1);
                 let reason = body["description"].as_str().or(body["reason"].as_str()).unwrap_or("paused").to_string();
                 let reason = match body["text"].as_str() {
+                    // Delve calls this a runtime error, but the program did nothing wrong.
+                    Some(text) if text.starts_with("error evaluating expression: ") => {
+                        format!("the breakpoint's condition cannot be checked here: {}", &text["error evaluating expression: ".len()..])
+                    }
                     Some(text) if !text.is_empty() => format!("{reason}: {text}"),
                     _ => reason,
                 };

@@ -1027,6 +1027,8 @@ impl Workspace {
             ClearMarks => |t, _w, cx| t.clear_marks(cx);
             AttachToProcess => |t, w, cx| t.attach_to_process(w, cx);
             RunToCursor => |t, _w, cx| t.run_to_cursor(cx);
+            MuteBreakpoints => |t, _w, cx| t.project.update(cx, |p, cx| p.toggle_muted(cx));
+            EvaluateExpression => |t, w, cx| t.evaluate_expression(w, cx);
             EditBreakpoint => |t, w, cx| if let (Some(e), Some(path)) = (t.active_editor(), t.active_path(cx)) { let line = e.read(cx).position(cx).line; let b = t.project.read(cx).breakpoints_in(&path).get(&line).cloned().unwrap_or_default(); t.edit_breakpoint(path, line, b, w, cx) };
             Resume => |t, _w, cx| t.project.update(cx, |p, cx| p.debug_step("continue", cx));
             StepOver => |t, _w, cx| t.project.update(cx, |p, cx| p.debug_step("next", cx));

@@ -354,7 +354,8 @@ pub fn collect(folder: &Path) -> Result<Vec<(String, Profile)>> {
             continue;
         }
         // A piece being written when the program ended may be cut short; the others still count.
-        let Ok(profile) = parse(&std::fs::read(&path)?).map_err(|e| log::warn!("{name}: {e:#}")) else { continue };
+        let Ok(mut profile) = parse(&std::fs::read(&path)?).map_err(|e| log::warn!("{name}: {e:#}")) else { continue };
+        profile.hide_helpers();
         let kind = if name.starts_with("mem") { "Memory" } else if name.starts_with("cpu") || name.ends_with(".cpuprofile") || name.ends_with(".folded") { "Time" } else { "Profile" };
         match out.iter_mut().find(|(k, p)| k == kind && p.measures == profile.measures) {
             Some((_, whole)) => whole.add(profile),
@@ -368,6 +369,21 @@ pub fn collect(folder: &Path) -> Result<Vec<(String, Profile)>> {
 }
 
 impl Profile {
+    /// Takes out the calls that Phoenix's own Go helper adds around a program.
+    fn hide_helpers(&mut self) {
+        let helper: Vec<bool> = self.functions.iter().map(|f| f.file.ends_with("phoenix_profile_main.go")).collect();
+        if !helper.contains(&true) {
+            return;
+        }
+        for sample in &mut self.samples {
+            sample.stack.retain(|(f, _)| !helper[*f as usize]);
+        }
+        self.samples.retain(|s| !s.stack.is_empty());
+        for f in self.functions.iter_mut().filter(|f| f.name == "main.phoenixmain") {
+            f.name = "main.main".into();
+        }
+    }
+
     fn add(&mut self, other: Profile) {
         let mut build = Builder { known: self.functions.iter().cloned().zip(0..).collect(), profile: std::mem::take(self) };
         let map: Vec<u32> = other.functions.into_iter().map(|f| build.function(f.name, f.file, f.line)).collect();
@@ -511,6 +527,20 @@ mod tests {
         assert_eq!((name(&rows[0]).as_str(), rows[0].own), ("sleep", 30));
         assert_eq!(rows.iter().find(|r| name(r) == "work").unwrap().total, 55, "recursion counts once");
         assert_eq!(p.lines(0, |f| f == "a.py"), BTreeMap::from([(3, 35), (4, 20), (9, 55), (10, 10)]));
+    }
+
+    #[test]
+    fn the_go_helper_stays_out_of_sight() {
+        let f = |name: &str, file: &str| Function { name: name.into(), file: file.into(), line: 1 };
+        let mut p = Profile {
+            measures: Vec::new(),
+            functions: vec![f("main.main", "/x/phoenix_profile_main.go"), f("main.phoenixmain", "/x/main.go"), f("main.work", "/x/main.go")],
+            samples: vec![Sample { stack: vec![(0, 1), (1, 2), (2, 3)], values: vec![5] }, Sample { stack: vec![(0, 1)], values: vec![1] }],
+        };
+        p.hide_helpers();
+        assert_eq!(p.samples.len(), 1);
+        assert_eq!(p.samples[0].stack, [(1, 2), (2, 3)]);
+        assert_eq!(p.functions[1].name, "main.main");
     }
 
     #[test]

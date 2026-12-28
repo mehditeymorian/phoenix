@@ -109,6 +109,17 @@ impl Workspace {
         }
     }
 
+    /// Opens the field for expressions, with the selection already in it.
+    pub fn evaluate_expression(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.active_editor().map(|e| e.read(cx).selected_text(cx)).filter(|t| !t.trim().is_empty() && !t.contains('\n'));
+        self.show_tool(Tool::Debug, cx);
+        if let Some(text) = selected {
+            return self.debug.update(cx, |d, cx| d.watch(text, cx));
+        }
+        let focus = self.debug.read(cx).field(cx);
+        window.focus(&focus, cx);
+    }
+
     pub fn pick_thread(&mut self, threads: Vec<(i64, String)>, project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) {
         let items: Vec<Item> = threads.into_iter().map(|(id, name)| {
             let project = project.clone();

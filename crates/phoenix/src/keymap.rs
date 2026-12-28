@@ -13,7 +13,7 @@ actions!(
         AgentTool, ToggleBreakpoint, Resume, StepOver, StepInto, StepOut, SplitRight, ToggleTheme, AskAgent, HideTools, LanguagePacks, Engines,
         BiggerText, SmallerText, NewTerminal, SelectInProject, Fetch, MergeBranch, RebaseBranch, Stash, Unstash, ResolveConflicts, CompareWithBranch,
         CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview, DatabaseTool, PluginsPage, ProfileSelected, OpenProfile, RunCoverage, ClearMarks,
-        AttachToProcess, RunToCursor, EditBreakpoint
+        AttachToProcess, RunToCursor, EditBreakpoint, MuteBreakpoints, EvaluateExpression
     ]
 );
 
@@ -79,7 +79,9 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "Run", "Attach to Process", AttachToProcess;
         "Run", "Toggle Breakpoint", ToggleBreakpoint;
         "Run", "Edit Breakpoint", EditBreakpoint;
+        "Run", "Ignore All Breakpoints", MuteBreakpoints;
         "Run", "Run to Cursor", RunToCursor;
+        "Run", "Evaluate Expression", EvaluateExpression;
         "Run", "Resume", Resume;
         "Run", "Step Over", StepOver;
         "Run", "Step Into", StepInto;
@@ -293,6 +295,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("f7", StepInto, Some("Workspace")),
         KeyBinding::new("shift-f8", StepOut, None),
         KeyBinding::new("alt-f9", RunToCursor, None),
+        KeyBinding::new("alt-f8", EvaluateExpression, None),
+        KeyBinding::new(cmd!("alt-f5"), AttachToProcess, None),
         KeyBinding::new(cmd!("shift-f8"), EditBreakpoint, code),
         KeyBinding::new("shift-f10", RunSelected, None),
         KeyBinding::new("shift-f9", DebugSelected, None),

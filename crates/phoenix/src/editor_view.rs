@@ -480,6 +480,7 @@ impl EditorElement {
             (Some(project), Some(path)) => project.upgrade().map(|p| p.read(cx).breakpoints_in(path)).unwrap_or_default(),
             _ => Default::default(),
         };
+        let muted = editor.project.as_ref().and_then(|p| p.upgrade()).is_some_and(|p| p.read(cx).muted);
         let current = buffer.line_of(editor.head()) as u32;
         let size_px = px(Settings::of(cx).font_size - 1.);
         let blame = editor.blame.as_ref();
@@ -497,7 +498,7 @@ impl EditorElement {
                 }
             }
             let breakpoint = breakpoints.get(&row.line);
-            let set = breakpoint.is_some_and(|b| b.on);
+            let set = breakpoint.is_some_and(|b| b.on && !muted);
             if let Some(ran) = editor.coverage.get(&row.line) {
                 let color = if *ran > 0 { theme.added } else { theme.error };
                 window.paint_quad(fill(Bounds::new(point(layout.bounds.left(), top), size(px(3.), layout.line_height)), color.opacity(0.75)));
@@ -507,7 +508,7 @@ impl EditorElement {
                 let pill = Bounds::new(point(numbers_right - width + px(4.), top + px(2.)), size(width + px(2.), layout.line_height - px(4.)));
                 // Hollow when off, amber when it waits for something.
                 let color = if b.is_plain() { theme.error } else { theme.warning };
-                window.paint_quad(quad(pill, px(5.), if b.on { color } else { gpui::transparent_black() }, px(if b.on { 0. } else { 1. }), color, BorderStyle::Solid));
+                window.paint_quad(quad(pill, px(5.), if set { color } else { gpui::transparent_black() }, px(if set { 0. } else { 1. }), color, BorderStyle::Solid));
             }
             let color = if set { gpui::white() } else if row.line == current { theme.text } else { theme.faint };
             let text: SharedString = (row.line + 1).to_string().into();

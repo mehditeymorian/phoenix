@@ -11,7 +11,7 @@ Researched in December 2026.
 | Themes | Themes need a plugin | A colour editor that applies as you type. Imports VS Code and JetBrains themes | 0.2 |
 | Documents | The Markdown preview is a browser | Drawn natively: Markdown, CSV, SVG, pictures | 0.2 |
 | Plugins | [APIs change every release](https://plugins.jetbrains.com/docs/intellij/api-changes-list.html), and a bad plugin slows the whole IDE | Plugins are separate programs speaking a [small versioned protocol](plugins.md) | 0.3 |
-| Debugging | [Variables block stepping](https://youtrack.jetbrains.com/issue/GO-11137); profiling a normal run [took years to arrive](https://youtrack.jetbrains.com/issue/GO-7101) | Values load after the stop is shown. Any run can be profiled | next |
+| Debugging | [Variables block stepping](https://youtrack.jetbrains.com/issue/GO-11137); profiling a normal run [took years to arrive](https://youtrack.jetbrains.com/issue/GO-7101) | Values load after the stop is shown. Any run can be profiled. A slow condition says that it is the slow part | 0.3 |
 | Indexing | [Nobody can tell why it re-indexes](https://news.ycombinator.com/item?id=48185188), and it takes every core | Says what changed and why, uses four threads at most, and can be paused | next |
 
 ## Not planned

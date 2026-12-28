@@ -37,6 +37,7 @@ icons!(
     "minus",
     "moon",
     "more",
+    "mute",
     "package",
     "palette",
     "pause",

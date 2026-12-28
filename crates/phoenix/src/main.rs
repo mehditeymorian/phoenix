@@ -35,7 +35,7 @@ use workspace::Workspace;
 
 const HELP: &str = "Phoenix, a native IDE
 
-  phoenix [folder]          open a project
+  phoenix [folder] [file]   open a project, and a file in it
   phoenix file[:line] …     quick look: open files without a project
   phoenix mcp <folder>      serve a project's index to an agent over MCP
   phoenix packs             list language packs
@@ -127,11 +127,14 @@ fn target(argument: &str) -> Target {
     (path, line.map(|line| Position { line, column }))
 }
 
-/// Folders open as projects. Loose files share one quick-look window.
+/// Folders open as projects, with the files given from inside them. Other files share one quick-look window.
 fn open_paths(targets: Vec<Target>, cx: &mut App) {
-    let (folders, files): (Vec<_>, Vec<_>) = targets.into_iter().partition(|(p, _)| p.is_dir());
+    let full = |p: PathBuf| p.canonicalize().unwrap_or(p);
+    let (folders, mut files): (Vec<_>, Vec<_>) = targets.into_iter().map(|(p, at)| (full(p), at)).partition(|(p, _)| p.is_dir());
     for (folder, _) in folders {
-        open_window(Some(folder), Vec::new(), cx);
+        let (inside, others) = files.into_iter().partition(|(p, _)| p.starts_with(&folder));
+        files = others;
+        open_window(Some(folder), inside, cx);
     }
     if !files.is_empty() {
         open_window(None, files, cx);
@@ -159,18 +162,18 @@ fn open(root: Option<PathBuf>, over: Option<Entity<project::Project>>, files: Ve
         ..Default::default()
     };
     let opened = cx.open_window(options, move |window, cx| {
-        let restore = files.is_empty();
+        let restore = files.is_empty() || (root.is_some() && over.is_none());
         let workspace = cx.new(|cx| match over {
             Some(project) => Workspace::over(project, window, cx),
             None => Workspace::new(root, window, cx),
         });
         workspace.update(cx, |w, cx| {
             window.focus(&w.focus, cx);
-            for (path, at) in &files {
-                w.open_path(path, *at, false, window, cx);
-            }
             if restore {
                 w.restore_session(window, cx);
+            }
+            for (path, at) in &files {
+                w.open_path(path, *at, false, window, cx);
             }
             cx.observe_window_appearance(window, |_, window, cx| {
                 settings::apply_theme(window, cx);

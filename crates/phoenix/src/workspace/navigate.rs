@@ -38,6 +38,9 @@ impl Workspace {
         let project = self.project.clone();
         let recent = self.recent.clone();
         let initial = self.active_editor().map(|e| e.read(cx).selected_text(cx)).filter(|t| !t.is_empty() && t.len() < 60 && !t.contains('\n')).unwrap_or_default();
+        // Read now: the list is first filled while this workspace is still being updated.
+        let language = self.active_editor().and_then(|e| Some(e.read(cx).buffer.read(cx).manifest.as_ref()?.id.clone()));
+        let plugins = self.plugins.clone();
         let source: Source = Rc::new(move |tab, query, _, cx| {
             let (index, packs, root) = {
                 let p = project.read(cx);
@@ -50,7 +53,6 @@ impl Workspace {
                 _ => (query, None),
             };
             let weak = weak.clone();
-            let host = weak.clone();
             let open = move |path: PathBuf, at: Option<Position>| {
                 let weak = weak.clone();
                 move |window: &mut Window, cx: &mut App| {
@@ -67,8 +69,7 @@ impl Workspace {
                         Some((score, Item { positions, right, ..run }))
                     })
                     .collect();
-                let language = host.upgrade().and_then(|w| Some(w.read(cx).active_editor()?.read(cx).buffer.read(cx).manifest.as_ref()?.id.clone()));
-                let own: Vec<_> = host.upgrade().map(|w| w.read(cx).plugins.read(cx).list.iter().flat_map(|(_, m)| m.actions.iter().map(move |a| (m.id.clone(), m.name.clone(), a.clone()))).collect()).unwrap_or_default();
+                let own: Vec<_> = plugins.read(cx).list.iter().flat_map(|(_, m)| m.actions.iter().map(move |a| (m.id.clone(), m.name.clone(), a.clone()))).collect();
                 for (id, plugin, command) in own {
                     if !command.languages.is_empty() && !language.as_ref().is_some_and(|l| command.languages.contains(l)) {
                         continue;

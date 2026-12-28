@@ -32,6 +32,9 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, tip: impl Into<SharedSt
 
 pub struct Tip(SharedString);
 
+/// Set while a menu is open, so the tip of the button that opened it does not cover the menu.
+pub static MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn tooltip(text: SharedString, cx: &mut App) -> AnyView {
     cx.new(|_| Tip(text)).into()
 }
@@ -39,6 +42,9 @@ pub fn tooltip(text: SharedString, cx: &mut App) -> AnyView {
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
+        if MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
+            return div();
+        }
         div().pt(px(6.)).pl(px(4.)).child(
             div()
                 .px(px(8.))

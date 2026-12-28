@@ -820,6 +820,11 @@ impl Project {
         self.breakpoints_changed(cx);
     }
 
+    pub fn toggle_muted(&mut self, cx: &mut Context<Self>) {
+        self.muted = !self.muted;
+        self.breakpoints_changed(cx);
+    }
+
     pub fn breakpoints_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(debug) = &self.debug {
             debug.session.set_breakpoints(self.effective_breakpoints());
@@ -833,6 +838,11 @@ impl Project {
         let Some(root) = &self.root else { return };
         let saved = SavedDebug { breakpoints: self.breakpoints.clone().into_iter().collect(), watches: self.watches.clone() };
         let _ = std::fs::write(debug_file(root), serde_json::to_string(&saved).unwrap_or_default());
+    }
+
+    /// The debugger looks at the program on every pass of these, which slows it down a lot.
+    pub fn has_checks(&self) -> bool {
+        !self.muted && self.breakpoints.values().flat_map(|l| l.values()).any(|b| b.on && !(b.condition.is_empty() && b.hits.is_empty()))
     }
 
     /// What the debugger is told: nothing while muted, except where the user wants to run to.

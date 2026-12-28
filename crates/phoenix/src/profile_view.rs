@@ -164,6 +164,7 @@ impl Render for ProfileView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
         let unit = self.unit().to_string();
+        let alone = self.sets.len() == 1;
         let choices: Vec<(usize, usize, String)> = self
             .sets
             .iter()
@@ -180,7 +181,7 @@ impl Render for ProfileView {
                 };
                 // The raw number of samples says nothing the time does not.
                 let skip = p.measures.len() > 1;
-                p.measures.iter().enumerate().filter(move |(_, m)| !(skip && m.name == "samples")).map(move |(i, m)| (s, i, if name == "Time" || name == "Memory" { words(&m.name) } else { format!("{name} {}", words(&m.name)) })).collect::<Vec<_>>()
+                p.measures.iter().enumerate().filter(move |(_, m)| !(skip && m.name == "samples")).map(move |(i, m)| (s, i, if alone || name == "Time" || name == "Memory" { words(&m.name) } else { format!("{name} {}", words(&m.name)) })).collect::<Vec<_>>()
             })
             .collect();
         let tabs = choices.into_iter().enumerate().map(|(i, (set, measure, label))| {

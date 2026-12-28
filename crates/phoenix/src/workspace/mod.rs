@@ -833,6 +833,7 @@ impl Workspace {
         if self.overlay.is_none() {
             self.return_focus = window.focused(cx);
         }
+        crate::ui::MENU_OPEN.store(matches!(overlay, Overlay::Menu(..)), std::sync::atomic::Ordering::Relaxed);
         self.overlay = Some((overlay, subscriptions));
         window.focus(&focus, cx);
         cx.notify();
@@ -843,6 +844,7 @@ impl Workspace {
             // After whatever the choice itself does.
             cx.defer(move |cx| closed(cx));
         }
+        crate::ui::MENU_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
         if self.overlay.take().is_some() {
             let focus = self.return_focus.take().or_else(|| self.active_tab().map(|t| t.focus(cx))).unwrap_or(self.focus.clone());
             window.focus(&focus, cx);

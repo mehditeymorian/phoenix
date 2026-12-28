@@ -186,6 +186,11 @@ impl DebugPanel {
         });
     }
 
+    /// Where an expression is typed.
+    pub fn field(&self, cx: &App) -> FocusHandle {
+        self.evaluate.read(cx).focus.clone()
+    }
+
     pub fn watch(&mut self, text: String, cx: &mut Context<Self>) {
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -384,6 +389,7 @@ impl Render for DebugPanel {
         };
         let header = panel_header(match &paused {
             Some(reason) => format!("{title}, {reason}"),
+            None if active && project.has_checks() => format!("{title}, running slowly: conditions are checked on every pass"),
             None if active => format!("{title}, running"),
             None => title,
         }, cx)
@@ -397,11 +403,8 @@ impl Render for DebugPanel {
                     let _ = this.workspace.update(cx, |w, cx| w.run_to_cursor(cx));
                 })))
         })
-        .child(icon_button("mute", "minus", if muted { "Listen to breakpoints again" } else { "Ignore all breakpoints" }, cx).when(muted, |d| d.bg(theme.selected)).on_click(cx.listener(|this, _, _, cx| {
-            this.project.update(cx, |p, cx| {
-                p.muted = !p.muted;
-                p.breakpoints_changed(cx);
-            })
+        .child(icon_button("mute", "mute", if muted { "Listen to breakpoints again" } else { "Ignore all breakpoints" }, cx).when(muted, |d| d.bg(theme.selected)).on_click(cx.listener(|this, _, _, cx| {
+            this.project.update(cx, |p, cx| p.toggle_muted(cx))
         })))
         .when(!filters.is_empty(), |d| {
             d.child(icon_button("filters", "filter", "Errors to stop at", cx).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -459,6 +462,7 @@ impl Render for DebugPanel {
                             .text_size(px(12.))
                             .child(if expandable { small_icon(if open { "down" } else { "right" }, theme.muted).size(px(12.)).into_any_element() } else { div().size(px(12.)).into_any_element() })
                             .child(div().flex_none().text_color(if watch && depth == 0 { theme.accent } else if depth == 0 { theme.muted } else { theme.code(phoenix_core::pack::Style::Field) }).child(v.name.clone()))
+                            .when(!v.value.is_empty() || editing.is_some(), |d| d.child(div().flex_none().text_color(theme.faint).child("=")))
                             .child(match editing {
                                 Some(field) => div().flex_1().h(px(21.)).px(px(5.)).flex().items_center().rounded(px(5.)).border_1().border_color(theme.accent).child(field).into_any_element(),
                                 None => div().min_w(px(0.)).truncate().when(changed, |d| d.text_color(theme.warning)).when(v.kind == "error", |d| d.text_color(theme.error)).child(v.value.replace('\n', " ")).into_any_element(),
