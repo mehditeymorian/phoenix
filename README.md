@@ -71,10 +71,10 @@ tools/bundle-macos                       # dist/Phoenix.app
 GitHub Actions tests every push on Linux. For a release, change `version` in `Cargo.toml`, commit it with `Cargo.lock`, then push a tag with the same number:
 
 ```sh
-git tag v0.1.2 && git push origin v0.1.2
+git tag v0.1.3 && git push origin v0.1.3
 ```
 
-A Mac then builds `Phoenix.app` and opens it. Only if its window stays up, and the tests pass, is the release published. The steps are in [`tools/ci`](tools/ci).
+A Mac then builds the app and its disk image, installs Phoenix from that image and opens it. Only if its window stays up, and the tests pass, is the release published. The steps are in [`tools/ci`](tools/ci); [`tools/dmg`](tools/dmg) makes the image.
 
 ## Language packs
 

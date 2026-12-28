@@ -1,0 +1,8 @@
+#!/bin/bash
+# Makes dist/Phoenix.dmg from dist/Phoenix.app. Needs macOS 14 or later and pipx. Run tools/bundle-macos first.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+rm -f dist/Phoenix.dmg
+pipx run --spec dmgbuild==2.0.0 dmgbuild -s assets/dmg.py Phoenix dist/Phoenix.dmg
+hdiutil verify -quiet dist/Phoenix.dmg
+du -sh dist/Phoenix.dmg
