@@ -171,6 +171,16 @@ impl Agent {
                 this.peer.request("session/new", json!({"cwd": root, "mcpServers": servers}), move |result| match result {
                     Ok(result) => {
                         *session.session.lock() = result["sessionId"].as_str().map(str::to_string);
+                        // Some agents start in a mode that approves its own actions. Ask first instead.
+                        let modes = &result["modes"];
+                        let asks = modes["availableModes"].as_array().is_some_and(|m| m.iter().any(|m| m["id"] == "default"));
+                        if asks && modes["currentModeId"] != "default" {
+                            session.peer.request("session/set_mode", json!({"sessionId": result["sessionId"], "modeId": "default"}), |result| {
+                                if let Err(error) = result {
+                                    log::warn!("agent mode: {error:#}");
+                                }
+                            });
+                        }
                         emit(Event::Ready);
                     }
                     Err(error) => emit(Event::Failed(match login {
