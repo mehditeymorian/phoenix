@@ -1,0 +1,15 @@
+id = "github"
+name = "GitHub"
+description = "Pull requests with their checks and changes, and the log of a run that failed. Uses your own gh command and its login, and changes nothing on GitHub."
+like = "GitHub"
+command = ["phoenix", "plugin", "github"]
+events = ["files"]
+
+[[commands]]
+id = "open"
+title = "Pull Requests and Runs"
+
+[[panels]]
+id = "github"
+title = "GitHub"
+icon = "merge"

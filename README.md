@@ -2,11 +2,11 @@
 
 # Phoenix
 
-A native IDE for any language, written in Rust.
+A fast native window into your projects, for people whose agents write most of the code.
 
 ![Phoenix editing Go](assets/screenshot.webp)
 
-It aims for the cohesion of the JetBrains IDEs without one app per language and without gigabytes of memory. There is no web view and no JVM: the interface is drawn on the GPU with [GPUI](https://github.com/zed-industries/gpui).
+You work with an agent in the terminal, and now and then you want to look: what changed, does it hold together, where is that function, why did the run fail. Phoenix opens at once, holds all your projects as tabs of one window, and answers with the care of the JetBrains tools, without one app per language and without gigabytes of memory. There is no web view and no JVM: the interface is drawn on the GPU with [GPUI](https://github.com/zed-industries/gpui).
 
 **Status: early.** It is usable on real projects, and it has rough edges. See [what is missing](#what-is-missing).
 
@@ -26,9 +26,11 @@ The disk image under [Releases](https://github.com/mehditeymorian/phoenix/releas
 
 - **Search Everywhere** (Shift twice): files, types, symbols and actions in one list.
 - **Navigation**: declaration, implementation, usages, file structure, recent files and places, bookmarks, TODO comments, back and forward. Peek at a declaration without leaving, and see the block you are in at the top.
-- **Projects**: every project with its branch, in one list. Switch in place, open a second window, or clone.
+- **Projects as tabs**: all of them in one window, each with its own files, tools and layout. A tab you have not looked at yet costs nothing, and a dot says that something there waits for you. Git worktrees open the same way.
+- **Syntax check**: for 36 languages, in every file that is open or was just changed on disk, without a language server. One command checks the whole project: Kubernetes, 27,598 files, in 25 seconds on 4 threads.
 - **Nothing lost**: files save by themselves, and Local History keeps a week of versions of each, with or without Git.
-- **Editing**: completion, parameter hints, quick documentation, multiple carets, syntax-aware selection, folding, rename, quick fixes, formatting on save.
+- **Suggestions as you type**: words, keywords, members and project names at once, joined by the language server when it answers. The rest of a line appears in grey, learned from how your own code goes on. Tab takes it. No model, and nothing leaves your computer.
+- **Editing**: parameter hints, quick documentation, multiple carets, syntax-aware selection, folding, rename, quick fixes, formatting on save.
 - **Find in Files** with a live, editable preview. Unsaved text is searched too.
 - **Run**: finds `main` functions, tests, npm scripts and make targets by itself.
 - **Debug**: values beside the code, watches, changing a value, threads, run to the caret, joining a running process. Breakpoints can have a condition, count hits, or print a message and go on.
@@ -39,9 +41,10 @@ The disk image under [Releases](https://github.com/mehditeymorian/phoenix/releas
 - **Databases**: PostgreSQL, MySQL and SQLite. Edit rows and see the SQL before it runs, consoles with completion that writes whole joins, and a searchable history.
 - **Windows**: split editors any way, put tool windows in six places, save layouts, and open a second complete window.
 - **Documents**: Markdown, CSV, SVG and pictures drawn natively, beside their source.
-- **Plugins**: ten come with Phoenix, all free: HTTP client, Vim keys, Docker, environment files, Git line notes, rainbow brackets, JSON tools, text tools, ignore files, log colours. They are off until you add them. More can be [written in any language](docs/plugins.md).
+- **Plugins**: eighteen come with Phoenix, all free. For working with agents: Review Changes, Agent Sessions, Project Overview, GitHub, Endpoints, Dependencies, Secret Scan, Project Linters. And: HTTP client, Vim keys, Docker, environment files, Git line notes, rainbow brackets, JSON tools, text tools, ignore files, log colours. They are off until you add them. More can be [written in any language](docs/plugins.md).
 - **Themes**: change every colour as you watch, or import a theme from VS Code or JetBrains.
 - **Agents**: any program that speaks the [Agent Client Protocol](https://agentclientprotocol.com), such as Claude, Codex, Gemini CLI, Copilot or OpenCode.
+- **From the terminal**: `phoenix check` looks for syntax errors and leaves with 1 when there are any, for scripts and hooks.
 - **Quick look**: `phoenix file.go:42` opens a file at once, with no project and no index.
 
 Shortcuts follow the IntelliJ macOS keymap, or VS Code's. Every one can be changed in Settings.
@@ -69,7 +72,7 @@ Measured on the Kubernetes repository (32,128 files, 5.7 million lines of Go) on
 
 ## AI native, not an AI harness
 
-Phoenix contains no model, prompts or keys. It gives the agent you already use what an IDE knows: the project index, exact usages, current problems, unsaved text and what you are looking at. These are MCP tools, so they also work outside the app:
+Phoenix contains no model, prompts or keys. It gives the agent you already use what an IDE knows: the project index, exact usages, current problems, a syntax check after each edit, unsaved text and what you are looking at. These are MCP tools, so they also work outside the app:
 
 ```sh
 claude mcp add phoenix -- phoenix mcp /path/to/project
@@ -113,6 +116,8 @@ symbols.scm      what Search Everywhere and Structure list
 runnables.scm    what gets a run arrow
 ```
 
+`syntax` in `pack.toml` says how far the grammar can be trusted to find mistakes (`full`, `brackets` or `off`), and `confirm` names the language's own parser, such as `gofmt -e`, which then has the last word.
+
 A server or debugger can name its `package`: `go:golang.org/x/tools/gopls`, `npm:pyright` or `pip:debugpy`. Phoenix then installs and updates it. For anything else, `install` holds a command.
 
 Then `phoenix packs add ./my-pack`. Packs that come with the app are updated with it, unless you edited them. A grammar is native code: install packs only from people you trust.
@@ -121,7 +126,7 @@ Then `phoenix packs add ./my-pack`. Packs that come with the app are updated wit
 
 - `crates/phoenix-core`: the engine, with no interface. Packs, index, LSP, DAP, git, ACP and MCP clients.
 - `crates/phoenix`: the app.
-- `packs`: 26 languages.
+- `packs`: 36 languages.
 - [`docs/design.md`](docs/design.md): decisions and the research behind them.
 
 ## What is missing

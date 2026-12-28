@@ -30,7 +30,7 @@ use gpui::*;
 use phoenix_core::lsp::Position;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
@@ -105,6 +105,11 @@ pub struct Pane {
     pub find: Option<Entity<FindBar>>,
 }
 
+/// Whether the program last run here has come to its end.
+fn terminal_ended(workspace: &Workspace, cx: &App) -> bool {
+    workspace.runs.get(workspace.run).is_some_and(|r| r.read(cx).exited.is_some())
+}
+
 type Act = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 #[derive(Clone)]
@@ -151,6 +156,12 @@ pub struct Workspace {
     pub tools: Tools,
     /// Set in the first window of a project, which owns the session file.
     session: Option<PathBuf>,
+    /// The window this is in, when it can hold more projects.
+    pub shell: Option<WeakEntity<crate::shell::Shell>>,
+    /// In front of its window. The others keep still: no focus, no popups.
+    pub shown: bool,
+    /// Something happened here while another project was in front.
+    pub calls: bool,
     session_timer: Task<()>,
     tree: Entity<Tree>,
     commit: Entity<CommitPanel>,
@@ -193,8 +204,6 @@ pub struct Workspace {
     /// Told when a popup closes, whatever closed it.
     on_dismiss: Option<Rc<dyn Fn(&mut App)>>,
     waiting_menu: Option<(Point<Pixels>, Vec<MenuItem>)>,
-    shift_down: Option<Instant>,
-    shift_tap: Option<Instant>,
     agent_waiting: bool,
     pub focus: FocusHandle,
 }
@@ -225,15 +234,18 @@ impl Workspace {
         let weak = cx.entity().downgrade();
         cx.subscribe_in(&project, window, Self::on_project_event).detach();
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
-        // Any key between two taps of Shift means it was held for that key, as in Shift+Down.
         let own = cx.entity().downgrade();
         cx.defer(move |cx| {
             let _ = own.update(cx, |this, cx| this.begin_features(cx));
         });
+        // For the test on a Mac: what each key press was taken for.
+        if std::env::var_os("PHOENIX_KEYS").is_some() {
+            cx.observe_keystrokes(|this, event, _, _| if this.shown { log::info!("keys {} -> {}", event.keystroke.unparse(crate::keymap::system()), event.action.as_ref().map_or("text", |a| a.name())) }).detach();
+        }
         // Vim gets keys before shortcuts do, and only while a file has the keyboard.
         let (this, own) = (cx.entity().downgrade(), window.window_handle().window_id());
         cx.intercept_keystrokes(move |event, window, cx| {
-            if window.window_handle().window_id() != own || !crate::vim::is_on(cx) {
+            if window.window_handle().window_id() != own || !crate::vim::is_on(cx) || event.keystroke.is_modifier_key() {
                 return;
             }
             let Some(editor) = this.upgrade().and_then(|w| { let w = w.read(cx); w.overlay.is_none().then(|| w.active_editor()).flatten() }) else { return };
@@ -243,10 +255,10 @@ impl Workspace {
             }
         })
         .detach();
-        cx.observe_keystrokes(|this, _, _, _| (this.shift_down, this.shift_tap) = (None, None)).detach();
         // When the focused field goes away with its panel, shortcuts would have nowhere to go.
         cx.on_focus_lost(window, |this, window, cx| {
             let focus = match &this.overlay {
+                _ if !this.shown => return,
                 Some(_) => return,
                 None => this.active_tab().map(|t| t.focus(cx)).unwrap_or(this.focus.clone()),
             };
@@ -255,7 +267,9 @@ impl Workspace {
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             // Leaving the app saves, as the IDE this is modelled on does.
-            if window.is_window_active() {
+            if !this.shown {
+                // Saved when it left the front.
+            } else if window.is_window_active() {
                 let id = cx.entity_id();
                 this.project.update(cx, |p, _| p.front = Some(id));
             } else {
@@ -305,6 +319,9 @@ impl Workspace {
             grid: Node::Pane(0),
             tools,
             session: None,
+            shell: None,
+            shown: true,
+            calls: false,
             session_timer: Task::ready(()),
             terminals: Vec::new(),
             terminal: 0,
@@ -333,8 +350,6 @@ impl Workspace {
             plugin_panels: Default::default(),
             on_dismiss: None,
             waiting_menu: None,
-            shift_down: None,
-            shift_tap: None,
             agent_waiting: false,
             focus: cx.focus_handle(),
         }
@@ -343,6 +358,19 @@ impl Workspace {
     fn on_project_event(&mut self, _: &Entity<Project>, event: &ProjectEvent, window: &mut Window, cx: &mut Context<Self>) {
         // With two windows on a project, the one in use answers.
         let front = self.project.read(cx).front == Some(cx.entity_id());
+        if !self.shown {
+            // Nothing may take the keyboard from the project in front; a mark on the tab says that something waits.
+            if let ProjectEvent::Error(_) | ProjectEvent::Paused(..) | ProjectEvent::Conflicts = event {
+                self.call(cx);
+            }
+            if let ProjectEvent::Error(_) | ProjectEvent::Notice(_) | ProjectEvent::Needs(_) | ProjectEvent::Conflicts = event {
+                return;
+            }
+            if let ProjectEvent::Paused(path, line) = event {
+                self.show_tool(Tool::Debug, cx);
+                return self.mark_paused(Some((path.clone(), *line)), cx);
+            }
+        }
         match event {
             ProjectEvent::Error(_) | ProjectEvent::Needs(_) | ProjectEvent::Notice(_) | ProjectEvent::Paused(..) | ProjectEvent::Conflicts if !front => {}
             ProjectEvent::Needs(program) => self.install_tool(program.clone(), None, window, cx),
@@ -1076,6 +1104,7 @@ impl Workspace {
 
     pub fn agent_needs_you(&mut self, cx: &mut Context<Self>) {
         self.agent_waiting = !self.tools.is_open(Tool::Agent);
+        self.call(cx);
         cx.notify();
     }
 
@@ -1083,6 +1112,9 @@ impl Workspace {
         cx.subscribe_in(terminal, window, |this, _, event, window, cx| {
             if let TerminalEvent::Open(path, line) = event {
                 this.open_path(path, Some(Position { line: *line, column: 0 }), true, window, cx);
+            }
+            if !this.shown && !this.calls && terminal_ended(this, cx) {
+                this.call(cx);
             }
             cx.notify();
         })

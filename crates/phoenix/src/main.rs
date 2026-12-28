@@ -1,4 +1,4 @@
-//! Phoenix: a native, light IDE for any language.
+//! Phoenix: a fast native window into your projects.
 mod agent;
 mod assets;
 mod buffer;
@@ -21,6 +21,7 @@ mod profile_view;
 mod project;
 mod projects;
 mod settings;
+mod shell;
 mod terminal;
 mod theme;
 mod tree;
@@ -34,19 +35,21 @@ use phoenix_core::lsp::Position;
 use settings::Settings;
 use std::path::PathBuf;
 use theme::Theme;
-use workspace::Workspace;
+use shell::Shell;
 
-const HELP: &str = "Phoenix, a native IDE
+const HELP: &str = "Phoenix, a fast look into your projects
 
-  phoenix [folder] [file]   open a project, and a file in it
+  phoenix                   what was open last time
+  phoenix [folder …] [file] open projects as tabs of one window, and a file
   phoenix file[:line] …     quick look: open files without a project
   phoenix mcp <folder>      serve a project's index to an agent over MCP
+  phoenix check [path …]    look for syntax errors, in this folder unless told otherwise
   phoenix packs             list language packs
   phoenix packs add <id|folder>
   phoenix packs remove <id>
   phoenix update            install the newest version (--check only looks, --again reinstalls)";
 
-type Target = (PathBuf, Option<Position>);
+pub type Target = (PathBuf, Option<Position>);
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,phoenix=info,phoenix_core=info")).init();
@@ -54,6 +57,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("mcp") => return finish(phoenix_core::mcp::run_stdio(args.get(1).map_or(".", String::as_str).as_ref())),
         Some("packs") => return finish(packs(&args[1..])),
+        Some("check") => return finish(check(&args[1..])),
         Some("update") => return finish(update(args.get(1).map_or("", String::as_str))),
         // A plugin that comes with Phoenix, in a process of its own.
         Some("plugin") => return finish(phoenix_plugins::run(args.get(1).map_or("", String::as_str))),
@@ -69,7 +73,7 @@ fn main() {
     });
     app.on_reopen(|cx| {
         if cx.windows().is_empty() {
-            open_window(None, Vec::new(), cx);
+            open_last(cx);
         }
     });
     let updated = phoenix_core::pack::Registry::open().follow_catalog();
@@ -87,7 +91,7 @@ fn main() {
             let paths = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
             cx.spawn(async move |cx| {
                 if let Ok(Ok(Some(paths))) = paths.await {
-                    cx.update(|cx| paths.into_iter().for_each(|p| open_window(Some(p), Vec::new(), cx)));
+                    cx.update(|cx| paths.into_iter().for_each(|p| shell::go_to(p, false, Vec::new(), cx)));
                 }
             })
             .detach();
@@ -109,8 +113,7 @@ fn main() {
         updates::watch(cx);
         let targets: Vec<Target> = args.iter().map(|a| target(a)).collect();
         if targets.is_empty() {
-            // Reopen the last project, as the user left it.
-            open_window(settings::recent_projects().into_iter().next(), Vec::new(), cx);
+            open_last(cx);
         } else {
             open_paths(targets, cx);
         }
@@ -139,75 +142,100 @@ fn target(argument: &str) -> Target {
     (path, line.map(|line| Position { line, column }))
 }
 
-/// Folders open as projects, with the files given from inside them. Other files share one quick-look window.
+/// Everything that was open last time, or the project used last.
+fn open_last(cx: &mut App) {
+    let windows = shell::saved();
+    if windows.is_empty() {
+        return open_window(settings::recent_projects().into_iter().take(1).collect(), 0, Vec::new(), cx);
+    }
+    for (projects, active) in windows {
+        open_window(projects, active, Vec::new(), cx);
+    }
+}
+
+/// Folders open as projects, with the files given from inside them. Other files share one quick look.
 fn open_paths(targets: Vec<Target>, cx: &mut App) {
     let full = |p: PathBuf| p.canonicalize().unwrap_or(p);
     let (folders, mut files): (Vec<_>, Vec<_>) = targets.into_iter().map(|(p, at)| (full(p), at)).partition(|(p, _)| p.is_dir());
-    for (folder, _) in folders {
+    let mut folders: Vec<PathBuf> = folders.into_iter().map(|f| f.0).collect();
+    if cx.windows().is_empty() && folders.len() > 1 && settings::Settings::of(cx).projects_in != "windows" {
+        // Several at once start as the tabs of one window, the first in front.
+        let (inside, others) = files.into_iter().partition(|(p, _)| p.starts_with(&folders[0]));
+        files = others;
+        open_window(std::mem::take(&mut folders), 0, inside, cx);
+    }
+    for folder in folders {
         let (inside, others) = files.into_iter().partition(|(p, _)| p.starts_with(&folder));
         files = others;
-        open_window(Some(folder), inside, cx);
+        shell::go_to(folder, false, inside, cx);
     }
-    if !files.is_empty() {
-        open_window(None, files, cx);
+    // A file of a project that is open belongs there.
+    let roots = shell::open_roots(cx);
+    let mut loose = Vec::new();
+    for file in files {
+        match roots.iter().filter(|r| file.0.starts_with(r)).max_by_key(|r| r.as_os_str().len()) {
+            Some(root) => shell::go_to(root.clone(), false, vec![file], cx),
+            None => loose.push(file),
+        }
+    }
+    if !loose.is_empty() {
+        open_window(Vec::new(), 0, loose, cx);
     }
 }
 
-pub fn open_window(root: Option<PathBuf>, files: Vec<Target>, cx: &mut App) {
-    open(root, None, files, None, cx);
-}
-
-/// Opens a project where another window is, and closes that one once the new one shows.
-pub fn open_in_place(root: PathBuf, replace: Option<(AnyWindowHandle, WindowBounds)>, cx: &mut App) {
-    open(Some(root), None, Vec::new(), replace, cx);
+/// One window with these projects as tabs, or a quick look when there are none.
+pub fn open_window(roots: Vec<PathBuf>, active: usize, files: Vec<Target>, cx: &mut App) {
+    let title = roots.get(active).and_then(|r| r.file_name()).map(|n| n.to_string_lossy().to_string());
+    let wide = !roots.is_empty();
+    let roots = roots.into_iter().map(|r| r.canonicalize().unwrap_or(r)).collect();
+    open(title, wide, cx, move |window, cx| Shell::new(roots, active, files, window, cx));
 }
 
 /// Another window over a project that is already open. They share everything but their layout.
 pub fn open_project_window(project: Entity<project::Project>, files: Vec<Target>, cx: &mut App) {
-    let root = project.read(cx).root.clone();
-    open(root, Some(project), files, None, cx);
+    let title = project.read(cx).root.as_ref().and_then(|r| r.file_name()).map(|n| n.to_string_lossy().to_string());
+    open(title, true, cx, move |window, cx| Shell::over(project, files, window, cx));
 }
 
-fn open(root: Option<PathBuf>, over: Option<Entity<project::Project>>, files: Vec<Target>, replace: Option<(AnyWindowHandle, WindowBounds)>, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(if root.is_some() { 1440. } else { 1000. }), px(900.)), cx);
-    let title = root.as_ref().and_then(|r| r.file_name()).map_or("Phoenix".into(), |n| n.to_string_lossy().to_string());
+fn open(title: Option<String>, wide: bool, cx: &mut App, build: impl FnOnce(&mut Window, &mut Context<Shell>) -> Shell + 'static) {
+    let bounds = Bounds::centered(None, size(px(if wide { 1440. } else { 1000. }), px(900.)), cx);
     let options = WindowOptions {
-        window_bounds: Some(replace.as_ref().map_or(WindowBounds::Windowed(bounds), |r| r.1)),
-        titlebar: Some(TitlebarOptions { title: Some(title.into()), appears_transparent: true, traffic_light_position: Some(point(px(13.), px(13.))) }),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some(title.unwrap_or("Phoenix".into()).into()), appears_transparent: true, traffic_light_position: Some(point(px(13.), px(13.))) }),
         window_min_size: Some(size(px(640.), px(420.))),
         app_owns_titlebar_drag: true,
         ..Default::default()
     };
     let opened = cx.open_window(options, move |window, cx| {
-        let restore = files.is_empty() || (root.is_some() && over.is_none());
-        let workspace = cx.new(|cx| match over {
-            Some(project) => Workspace::over(project, window, cx),
-            None => Workspace::new(root, window, cx),
-        });
-        workspace.update(cx, |w, cx| {
-            window.focus(&w.focus, cx);
-            if restore {
-                w.restore_session(window, cx);
-            }
-            for (path, at) in &files {
-                w.open_path(path, *at, false, window, cx);
-            }
-            cx.observe_window_appearance(window, |_, window, cx| {
-                settings::apply_theme(window, cx);
-            })
-            .detach();
-        });
-        workspace
+        cx.new(|cx| {
+            cx.observe_window_appearance(window, |_, window, cx| settings::apply_theme(window, cx)).detach();
+            build(window, cx)
+        })
     });
-    cx.spawn(async move |cx| match opened.await {
-        Err(error) => log::error!("window: {error:#}"),
-        Ok(_) => {
-            if let Some((old, _)) = replace {
-                let _ = old.update(cx, |_, window, _| window.remove_window());
-            }
+    cx.spawn(async move |_| if let Err(error) = opened.await { log::error!("window: {error:#}") }).detach();
+}
+
+/// Prints problems the way compilers do. Languages that are not added yet are taken from the app.
+fn check(args: &[String]) -> anyhow::Result<()> {
+    use phoenix_core::{check, lsp::Severity, pack};
+    let packs = pack::Registry::everything();
+    let mut files = Vec::new();
+    let here = [String::from(".")];
+    for path in if args.is_empty() { &here[..] } else { args } {
+        anyhow::ensure!(std::path::Path::new(path).exists(), "{path} does not exist");
+        files.extend(ignore::WalkBuilder::new(path).hidden(false).filter_entry(|e| e.file_name() != ".git").build().flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()));
+    }
+    let checked = check::check_files(&packs, &files, &Default::default());
+    let mut wrong = 0;
+    for (path, items) in &checked {
+        wrong += items.iter().any(|d| d.severity == Severity::Error) as usize;
+        for d in items {
+            println!("{}:{}:{}: {}: {}", path.display(), d.start.line + 1, d.start.column + 1, if d.severity == Severity::Error { "error" } else { "warning" }, d.message);
         }
-    })
-    .detach();
+    }
+    eprintln!("{} files checked, {wrong} with syntax errors", checked.len());
+    if wrong > 0 { std::process::exit(1) }
+    Ok(())
 }
 
 fn update(how: &str) -> anyhow::Result<()> {

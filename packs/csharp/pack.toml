@@ -1,0 +1,11 @@
+id = "csharp"
+name = "C#"
+version = "0.1.0"
+grammar = "c_sharp"
+extensions = ["cs", "csx"]
+filenames = []
+badge = "C#"
+color = "#6E9F5E"
+line_comment = "//"
+block_comment = ["/*", "*/"]
+indent = 4

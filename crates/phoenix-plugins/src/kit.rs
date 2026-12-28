@@ -185,6 +185,20 @@ impl App {
         self.call("editor/open", json!({ "path": path, "line": line })).map(|_| ())
     }
 
+    /// Compares a text with a file, or with a second text, in a tab.
+    pub fn diff(&mut self, title: &str, path: &str, old: &str, new: Option<&str>) -> Result<()> {
+        self.call("editor/diff", json!({ "title": title, "path": path, "old": old, "new": new })).map(|_| ())
+    }
+
+    /// Opens a page in the user's browser. Only https.
+    pub fn browse(&mut self, address: &str) -> Result<()> {
+        self.call("browser/open", json!({ "url": address })).map(|_| ())
+    }
+
+    pub fn root(&self) -> Result<PathBuf> {
+        self.root.clone().ok_or_else(|| anyhow!("open a project first"))
+    }
+
     /// A new scratch file with this text, for results worth keeping or changing.
     pub fn scratch(&mut self, extension: &str, text: &str) -> Result<()> {
         self.call("editor/scratch", json!({ "extension": extension, "text": text })).map(|_| ())
@@ -323,6 +337,50 @@ pub mod ui {
     }
 }
 
+/// What a program prints, run in a folder. Its last words are the error when it fails.
+pub fn output(folder: &std::path::Path, program: &str, args: &[&str]) -> Result<String> {
+    let out = std::process::Command::new(program).args(args).current_dir(folder).stdin(std::process::Stdio::null()).output().map_err(|_| anyhow!("{program} is not installed"))?;
+    if !out.status.success() {
+        let text = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(anyhow!("{}", text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(&format!("{program} failed"))));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub fn fetch(address: &str) -> Option<String> {
+    let out = std::process::Command::new("curl").args(["-sSfL", "--max-time", "15", "-H", "User-Agent: phoenix-ide", "--", address]).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub fn seconds_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// `just now`, `5 min ago`, `3 h ago`, `2 days ago`.
+pub fn ago(at: u64) -> String {
+    match seconds_now().saturating_sub(at) {
+        0..=59 => "just now".into(),
+        s @ 60..=3599 => format!("{} min ago", s / 60),
+        s @ 3600..=86_399 => format!("{} h ago", s / 3600),
+        s => count((s / 86_400) as usize, "day") + " ago",
+    }
+}
+
+/// `2026-12-28T10:00:00Z` as seconds. Good enough for telling how long ago something was.
+pub fn instant(text: &str) -> Option<u64> {
+    let n = |r: std::ops::Range<usize>| text.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (y, shifted) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * shifted + 2) / 5 + d - 1 - 719_468;
+    u64::try_from(days * 86_400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19).unwrap_or(0)).ok()
+}
+
+/// 12,345
+pub fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    digits.chars().enumerate().flat_map(|(i, c)| ((digits.len() - i).is_multiple_of(3) && i > 0).then_some(',').into_iter().chain([c])).collect()
+}
+
 /// `1 file`, `3 files`.
 pub fn count(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
@@ -342,6 +400,8 @@ mod tests {
         assert_eq!(difference("aé b c", "aé X c"), (3, 4, "X"));
         assert_eq!(difference("aa", "aaa"), (2, 2, "a"));
         assert_eq!(difference("same", "same"), (4, 4, ""));
+        assert_eq!(instant("2026-12-28T10:00:00.123Z"), Some(1_798_452_000));
+        assert_eq!((thousands(1234567).as_str(), thousands(12).as_str()), ("1,234,567", "12"));
         assert_eq!(quoted("it's"), r"'it'\''s'");
     }
 }

@@ -35,6 +35,18 @@ impl Workspace {
         if self.project.read(cx).front != Some(cx.entity_id()) {
             return;
         }
+        if !self.shown {
+            // Questions about files are answered; nothing may open or ask in a project that is not in front.
+            match event {
+                PluginEvent::Ask { plugin, id, method, .. } if method.starts_with("ask/") || ["editor/open", "browser/open", "editor/diff", "editor/scratch", "project/run"].contains(&method.as_str()) => {
+                    plugins.read(cx).respond(plugin, id.clone(), Err(anyhow::anyhow!("the project is not in front")));
+                    return self.call(cx);
+                }
+                PluginEvent::Message(_, error) => return if *error { self.call(cx) },
+                PluginEvent::Reveal(_) => return self.call(cx),
+                _ => {}
+            }
+        }
         match event {
             PluginEvent::Message(text, error) => self.show_toast(text.clone(), *error, cx),
             PluginEvent::Ask { plugin, id, method, params } => {
@@ -144,6 +156,27 @@ impl Workspace {
                     return reply(wrong("no such file"), cx);
                 }
                 self.open_path(&path, at, false, window, cx);
+                reply(Ok(json!(true)), cx);
+            }
+            "editor/diff" => {
+                let path = self.plugin_path(&text("path").unwrap_or_default(), cx);
+                let old = text("old").unwrap_or_default().replace("\r\n", "\n");
+                let (new, live) = match text("new") {
+                    Some(new) => (new.replace("\r\n", "\n"), None),
+                    None => match self.project.update(cx, |p, cx| p.open_buffer(&path, cx)) {
+                        Ok(buffer) => (buffer.read(cx).text().to_string(), Some(buffer)),
+                        Err(error) => return reply(Err(error), cx),
+                    },
+                };
+                self.show_texts(text("title").unwrap_or_default(), path, old, new, live, None, window, cx);
+                reply(Ok(json!(true)), cx);
+            }
+            "browser/open" => {
+                let url = text("url").unwrap_or_default();
+                if !url.starts_with("https://") {
+                    return reply(wrong("only https pages can be opened"), cx);
+                }
+                cx.open_url(&url);
                 reply(Ok(json!(true)), cx);
             }
             "ask/pick" => {

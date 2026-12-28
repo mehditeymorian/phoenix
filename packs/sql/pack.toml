@@ -2,6 +2,7 @@ id = "sql"
 name = "SQL"
 version = "0.1.0"
 grammar = "sql"
+syntax = "off"
 extensions = ["sql"]
 filenames = []
 badge = "SQ"

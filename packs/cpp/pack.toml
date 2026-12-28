@@ -2,6 +2,7 @@ id = "cpp"
 name = "C++"
 version = "0.1.0"
 grammar = "cpp"
+syntax = "off"
 extensions = ["cpp", "cc", "cxx", "hpp", "hh", "hxx", "mm"]
 filenames = []
 badge = "C+"

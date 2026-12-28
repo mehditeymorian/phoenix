@@ -52,13 +52,31 @@ pub struct Manifest {
     /// Finds run configurations without opening a file, for example a `package.json` script list.
     #[serde(default)]
     pub tasks: Vec<TaskSource>,
+    /// How far its grammar can be trusted to find mistakes: `full`, `brackets` or `off`.
+    #[serde(default = "full")]
+    pub syntax: String,
+    /// The language's own parser, asked when the grammar suspects a mistake. It has the last word.
+    #[serde(default)]
+    pub confirm: Option<Confirm>,
     /// Languages this pack shares a server with (TypeScript serves JavaScript).
     #[serde(default)]
     pub server_of: Option<String>,
 }
 
+fn full() -> String {
+    "full".into()
+}
+
 fn default_indent() -> usize {
     4
+}
+
+/// A program that reads a file from its input and only parses it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Confirm {
+    pub command: Vec<String>,
+    /// Finds `line`, `message` and perhaps `column` in what it says.
+    pub pattern: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -131,6 +149,7 @@ pub struct Loaded {
     pub styles: Vec<Option<Style>>,
     pub symbols: Option<Query>,
     pub runnables: Option<Query>,
+    pub keywords: std::sync::OnceLock<Vec<String>>,
     // The language's code lives in this library, so it is dropped last.
     _library: Option<libloading::Library>,
 }
@@ -244,6 +263,14 @@ pub struct Registry {
 impl Registry {
     pub fn open() -> Arc<Self> {
         Self::at(crate::paths::packs_dir())
+    }
+
+    /// Installed packs and all others the app carries, for looking at files without adding languages first.
+    pub fn everything() -> Arc<Self> {
+        let registry = Self::open();
+        let missing: Vec<_> = catalog().into_iter().filter(|(m, _)| !registry.is_installed(&m.id)).collect();
+        registry.packs.write().extend(missing);
+        registry
     }
 
     pub fn at(dir: PathBuf) -> Arc<Self> {
@@ -464,7 +491,20 @@ fn read_packs(dir: &Path) -> Vec<(Arc<Manifest>, PathBuf)> {
 }
 
 fn load_pack(manifest: Arc<Manifest>, dir: &Path) -> Result<Loaded> {
-    let library_path = dir.join(format!("grammar.{}", std::env::consts::DLL_EXTENSION));
+    let mut library_path = dir.join(format!("grammar.{}", std::env::consts::DLL_EXTENSION));
+    let packed = dir.join(format!("grammar.{}.gz", std::env::consts::DLL_EXTENSION));
+    if let (false, Ok(size)) = (library_path.exists(), std::fs::metadata(&packed).map(|m| m.len())) {
+        // One the app carries and nobody added, used for a single look. Unpacked once.
+        library_path = crate::paths::cache_dir().join("grammars").join(format!("{}-{size}.{}", manifest.id, std::env::consts::DLL_EXTENSION));
+        if !library_path.exists() {
+            let output = std::process::Command::new("gunzip").arg("-c").arg(&packed).output()?;
+            anyhow::ensure!(output.status.success(), "could not unpack {}", packed.display());
+            std::fs::create_dir_all(library_path.parent().unwrap())?;
+            let staging = library_path.with_extension(format!("new{}", std::process::id()));
+            std::fs::write(&staging, output.stdout)?;
+            std::fs::rename(&staging, &library_path)?;
+        }
+    }
     // SAFETY: a grammar is generated C with one exported constructor and no global initialisers. Packs
     // are code the user chose to install, like any plugin.
     let (library, language) = unsafe {
@@ -484,7 +524,7 @@ fn load_pack(manifest: Arc<Manifest>, dir: &Path) -> Result<Loaded> {
     };
     let symbols = optional("symbols.scm")?;
     let runnables = optional("runnables.scm")?;
-    Ok(Loaded { manifest, language, highlights, styles, symbols, runnables, _library: Some(library) })
+    Ok(Loaded { manifest, language, highlights, styles, symbols, runnables, keywords: Default::default(), _library: Some(library) })
 }
 
 #[cfg(test)]

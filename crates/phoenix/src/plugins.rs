@@ -113,6 +113,15 @@ impl Plugins {
             if let ProjectEvent::Saved(path) = event {
                 this.tell("saved", path, false, cx);
             }
+            // Files changed on disk, a commit, another branch. Only for those that run already.
+            if let ProjectEvent::Files | ProjectEvent::Git = event {
+                let ids: Vec<String> = this.list.iter().filter(|(_, m)| this.live.contains_key(&m.id) && m.events.iter().any(|e| e == "files")).map(|(_, m)| m.id.clone()).collect();
+                for id in ids {
+                    if let Some(live) = this.live.get(&id) {
+                        live.running.notify("event", json!({ "name": "files", "path": "" }));
+                    }
+                }
+            }
         })
         .detach();
         let idle = cx.spawn(async move |this, cx| {

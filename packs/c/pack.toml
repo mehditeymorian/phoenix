@@ -2,6 +2,7 @@ id = "c"
 name = "C"
 version = "0.1.0"
 grammar = "c"
+syntax = "off"
 extensions = ["c", "h"]
 filenames = []
 badge = "C"

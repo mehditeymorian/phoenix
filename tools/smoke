@@ -15,14 +15,14 @@ import tempfile
 import time
 
 # These leave the app, wait for another program, or need the network.
-SKIP = {"Add Ignore Template", "Quit", "Close Window", "Open Folder", "Open File", "Push", "Update Project", "Fetch", "Hide Phoenix", "Check for Updates"}
+SKIP = {"Add Ignore Template", "Quit", "Close Window", "Close Project", "Open Folder", "Open File", "Push", "Update Project", "Fetch", "Hide Phoenix", "Check for Updates"}
 binary, packs = (str(pathlib.Path(p).resolve()) for p in sys.argv[1:3])
 source = pathlib.Path(__file__).resolve().parent.parent
 listed = re.findall(r'^        "[A-Z]\w+", "([^"]+)", [\w:]+;', (source / "crates/phoenix/src/keymap.rs").read_text(), re.M)
 work = pathlib.Path(tempfile.mkdtemp())
 display = f":{os.getpid() % 500 + 100}"
 env = dict(os.environ, DISPLAY=display, PHOENIX_CATALOG=packs, PHOENIX_CONFIG=str(work / "config"), PHOENIX_CACHE=str(work / "cache"), PHOENIX_TOOLS=str(work / "tools"),
-           SHELL="/bin/bash", RUST_BACKTRACE="1", GIT_CONFIG_GLOBAL=os.devnull)
+           SHELL="/bin/bash", RUST_BACKTRACE="1", PHOENIX_KEYS="1", GIT_CONFIG_GLOBAL=os.devnull)
 env.pop("WAYLAND_DISPLAY", None)
 
 
@@ -72,8 +72,8 @@ last = "opening"
 bad = []
 
 
-def start():
-    app = subprocess.Popen([binary, str(project), str(project / "main.go") + ":6"], env=env, stdin=subprocess.DEVNULL, stdout=log.open("a"), stderr=subprocess.STDOUT)
+def start(*more):
+    app = subprocess.Popen([binary, str(project), *more, str(project / "main.go") + ":6"], env=env, stdin=subprocess.DEVNULL, stdout=log.open("a"), stderr=subprocess.STDOUT)
     for _ in range(60):
         time.sleep(0.5)
         if app.poll() is not None:
@@ -108,10 +108,26 @@ try:
             app.kill()
             log.write_text("")
             app = start()
+    # Shortcuts must reach their command, not only do no harm. Two taps of Shift once did nothing, and no test noticed.
+    app.kill()
+    other = work / "other"
+    other.mkdir()
+    (other / "broken.json").write_text('{"a": 1,}\n')
+    log.write_text("")
+    app = start(str(other))
+    for keys, command in [(["Shift_L", "Shift_L"], "SearchEverywhere"), (["Escape", "ctrl+alt+bracketright"], "NextProject"), (["ctrl+shift+bracketright"], "NextEditorTab"),
+                          (["ctrl+shift+a"], "FindAction"), (["Escape", "ctrl+6"], "ProblemsTool"), (["ctrl+shift+w"], "CloseProject")]:
+        key(*keys)
+        time.sleep(1)
+        if f"phoenix::{command}" not in log.read_text():
+            bad.append(f"{command} by its shortcut")
+    if app.poll() is not None or "panicked at" in log.read_text():
+        print(log.read_text()[-3000:])
+        bad.append("two projects in a window")
 finally:
     app.kill()
     for helper in helpers:
         helper.kill()
 if bad:
-    sys.exit(f"{len(bad)} of {len(names)} commands brought Phoenix down: {', '.join(bad)}")
+    sys.exit(f"{len(bad)} things went wrong: {', '.join(bad)}")
 print(f"{len(names)} commands used, Phoenix is still open.")

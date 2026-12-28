@@ -59,12 +59,13 @@ open_app() {
   [ "$("$binary" --version)" = "phoenix $version" ]
   "$binary" packs add go
   update_itself "$app" "$work"
-  mkdir "$work/hello"
+  mkdir "$work/hello" "$work/other"
+  echo '{"a": 1,}' > "$work/other/broken.json"
   printf 'module hello\n\ngo 1.24\n' > "$work/hello/go.mod"
   printf 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("Hello from Phoenix")\n}\n' > "$work/hello/main.go"
 
-  open -n --env PHOENIX_CONFIG="$PHOENIX_CONFIG" --env PHOENIX_CACHE="$PHOENIX_CACHE" \
-    --stdout "$work/log" --stderr "$work/log" "$app" --args "$work/hello/main.go"
+  open -n --env PHOENIX_CONFIG="$PHOENIX_CONFIG" --env PHOENIX_CACHE="$PHOENIX_CACHE" --env PHOENIX_KEYS=1 \
+    --stdout "$work/log" --stderr "$work/log" "$app" --args "$work/hello" "$work/other" "$work/hello/main.go"
   for _ in $(seq 30); do
     sleep 1
     pid=$(pgrep -f "$binary" | head -1 || true)
@@ -75,6 +76,7 @@ open_app() {
     # A picture is a help, not a requirement: the system may refuse screen recording.
     screencapture -x -o -l "${window%% *}" out/window.png || screencapture -x out/window.png || true
   fi
+  if [ -n "$pid" ]; then press_keys "$work" "$pid"; fi
   cat "$work/log" || true
   if [ -z "$pid" ] || ! kill -0 "$pid" || ! "$work/window" "$pid"; then
     echo "::error::Phoenix did not stay open on macOS $(sw_vers -productVersion)."
@@ -83,6 +85,36 @@ open_app() {
   fi
   echo "Phoenix $version opened on macOS $(sw_vers -productVersion)."
   kill "$pid"
+}
+
+# Shortcuts are the one thing that differs between systems and cannot be seen from Linux. Real key presses, and what
+# the app took them for.
+press_keys() {
+  local work=$1 pid=$2 window wanted missing=""
+  swiftc -o "$work/keys" tools/keys.swift
+  osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true" || true
+  sleep 1
+  if ! "$work/keys" shift shift; then
+    echo "::warning::This Mac does not allow key presses to be sent, so shortcuts were not tested."
+    return
+  fi
+  sleep 1
+  window=$("$work/window" "$pid") && screencapture -x -o -l "${window%% *}" out/search.png || true
+  "$work/keys" escape cmd+shift+] cmd+shift+[ cmd+alt+] cmd+alt+[ cmd+shift+a escape cmd+e escape cmd+1
+  sleep 1
+  if ! grep -q 'keys ' "$work/log"; then
+    echo "::warning::Key presses did not reach the app, so shortcuts were not tested."
+    return
+  fi
+  for wanted in SearchEverywhere NextEditorTab PreviousEditorTab NextProject PreviousProject FindAction RecentFiles ProjectTool; do
+    grep -q "phoenix::$wanted" "$work/log" || missing="$missing $wanted"
+  done
+  if [ -n "$missing" ]; then
+    cat "$work/log"
+    echo "::error::These shortcuts did nothing on a Mac:$missing"
+    exit 1
+  fi
+  echo "Shortcuts work on this Mac."
 }
 
 # The app replaces itself, and the script installs it, from a release that exists only here. Neither may leave the

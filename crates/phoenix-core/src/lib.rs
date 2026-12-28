@@ -2,6 +2,7 @@
 //! command line and the MCP server that agents talk to.
 
 pub mod acp;
+pub mod check;
 pub mod dap;
 pub mod fuzzy;
 pub mod git;
@@ -17,6 +18,7 @@ pub mod profile;
 pub mod rpc;
 pub mod run;
 pub mod secrets;
+pub mod suggest;
 pub mod syntax;
 pub mod tools;
 pub mod update;

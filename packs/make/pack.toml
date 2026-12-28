@@ -1,0 +1,12 @@
+id = "make"
+name = "Makefile"
+version = "0.1.0"
+grammar = "make"
+syntax = "off"
+extensions = ["mk"]
+filenames = ["Makefile", "makefile", "GNUmakefile"]
+badge = "MK"
+color = "#7A9A5B"
+line_comment = "#"
+indent = 4
+hard_tabs = true

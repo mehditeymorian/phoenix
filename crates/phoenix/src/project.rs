@@ -4,6 +4,7 @@ use crate::buffer::{Buffer, BufferEvent};
 use crate::settings::Settings;
 use crate::ui::ask;
 use gpui::*;
+use phoenix_core::check;
 use phoenix_core::dap::{self, Breakpoint, Breakpoints, Frame};
 use phoenix_core::git::{Repo, Status as GitStatus};
 use phoenix_core::vcs::Outcome;
@@ -29,6 +30,9 @@ mod parking_lot_shim {
         pub focus: Option<String>,
     }
 }
+
+/// Who reports what language servers say.
+const SERVER: &str = "";
 
 pub enum ProjectEvent {
     Files,
@@ -74,7 +78,15 @@ pub struct Project {
     pub left_out: HashMap<String, std::collections::HashSet<u64>>,
     ignored: Option<Arc<Ignored>>,
     buffers: HashMap<PathBuf, WeakEntity<Buffer>>,
+    /// What is wrong in each file, put together from `reports`.
     pub diagnostics: BTreeMap<PathBuf, Vec<Diagnostic>>,
+    /// The same by who said it: a language server, a plugin, or the syntax check.
+    reports: HashMap<PathBuf, BTreeMap<String, Vec<Diagnostic>>>,
+    /// Files looked at by the last check of the whole project, and whether one is running.
+    pub checked: Option<usize>,
+    pub checking: bool,
+    /// Languages the app carries that this project uses and nobody added, the most used first.
+    pub lacking: Vec<(Arc<phoenix_core::pack::Manifest>, PathBuf)>,
     pub breakpoints: Breakpoints,
     /// Lines worth finding again, zero-based.
     pub bookmarks: BTreeMap<PathBuf, std::collections::BTreeSet<u32>>,
@@ -111,6 +123,23 @@ struct SavedDebug {
     watches: Vec<String>,
     #[serde(default)]
     bookmarks: Vec<(PathBuf, std::collections::BTreeSet<u32>)>,
+}
+
+fn lacking(files: &[String], packs: &Registry) -> Vec<(Arc<phoenix_core::pack::Manifest>, PathBuf)> {
+    let missing: Vec<_> = phoenix_core::pack::catalog().into_iter().filter(|(m, _)| !packs.is_installed(&m.id)).collect();
+    if missing.is_empty() {
+        return missing;
+    }
+    let mut counts = vec![0usize; missing.len()];
+    for file in files.iter().filter(|f| !f.starts_with("vendor/") && !f.contains("node_modules/")) {
+        let path = Path::new(file);
+        if packs.for_path(path).is_none() && let Some(found) = phoenix_core::pack::find_for_path(missing.iter().map(|m| &m.0), path) {
+            counts[missing.iter().position(|m| m.0.id == found.id).unwrap_or(0)] += 1;
+        }
+    }
+    let mut used: Vec<_> = missing.into_iter().zip(counts).filter(|m| m.1 > 0).collect();
+    used.sort_by_key(|m| std::cmp::Reverse(m.1));
+    used.into_iter().map(|m| m.0).collect()
 }
 
 fn debug_file(root: &Path) -> PathBuf {
@@ -226,6 +255,10 @@ impl Project {
             ignored: None,
             buffers: HashMap::new(),
             diagnostics: BTreeMap::new(),
+            reports: HashMap::new(),
+            checked: None,
+            checking: false,
+            lacking: Vec::new(),
             breakpoints: Breakpoints::new(),
             bookmarks: BTreeMap::new(),
             muted: false,
@@ -302,6 +335,8 @@ impl Project {
                     this.refresh_git(cx);
                     if many {
                         this.catch_up("at once", cx);
+                    } else {
+                        this.check_files(relevant, false, cx).detach();
                     }
                     cx.emit(ProjectEvent::Files);
                 });
@@ -330,8 +365,9 @@ impl Project {
                 index::background_priority();
                 let result = index.refresh(when);
                 let runs = run::discover(&index, &packs);
+                let lacking = lacking(&index.files(), &packs);
                 index::release_memory();
-                (result, runs)
+                (result, runs, lacking)
             });
             let ticker = this.update(cx, |_, cx| {
                 cx.spawn(async move |this: WeakEntity<Self>, cx| {
@@ -347,7 +383,7 @@ impl Project {
                     }
                 })
             });
-            let (result, runs) = work.await;
+            let (result, runs, lacking) = work.await;
             drop(ticker);
             let _ = this.update(cx, |this, cx| {
                 this.indexing = this.index.as_ref().and_then(|i| i.activity()).filter(|a| a.paused);
@@ -358,6 +394,7 @@ impl Project {
                     this.run = runs.first().cloned();
                 }
                 this.runs = runs;
+                this.lacking = lacking;
                 cx.emit(ProjectEvent::Files);
                 cx.emit(ProjectEvent::Runs);
                 cx.notify();
@@ -534,6 +571,10 @@ impl Project {
                 }
                 self.refresh_git(cx);
             }
+            BufferEvent::Checked => {
+                let items = buffer.read(cx).syntax.clone();
+                self.report(path, check::SOURCE, items, cx);
+            }
             BufferEvent::Refreshed => {}
         }
     }
@@ -647,27 +688,7 @@ impl Project {
     fn on_server_event(&mut self, event: lsp::Event, cx: &mut Context<Self>) {
         match event {
             lsp::Event::Diagnostics { path, items } => {
-                if let Some(buffer) = self.buffer(&path) {
-                    buffer.update(cx, |b, cx| b.set_diagnostics(items.clone(), cx));
-                }
-                if items.is_empty() {
-                    self.diagnostics.remove(&path);
-                } else {
-                    self.diagnostics.insert(path, items);
-                }
-                let lines = self
-                    .diagnostics
-                    .iter()
-                    .flat_map(|(path, items)| {
-                        let path = self.relative(path);
-                        items.iter().filter(|d| d.severity <= Severity::Warning).map(move |d| {
-                            let level = if d.severity == Severity::Error { "error" } else { "warning" };
-                            (path.clone(), format!("{path}:{}: {level}: {}", d.start.line + 1, d.message))
-                        })
-                    })
-                    .collect();
-                self.shared.0.lock().unwrap().problems = lines;
-                cx.emit(ProjectEvent::Problems);
+                self.report(path, SERVER, items, cx);
             }
             lsp::Event::Status { server, status } => {
                 if status == lsp::Status::Ready {
@@ -681,6 +702,9 @@ impl Project {
                     cx.emit(ProjectEvent::Error(format!("{server}: {reason}")));
                 }
                 self.server_status.insert(server, status);
+                // A server that came or went changes who speaks about syntax.
+                let known: Vec<PathBuf> = self.reports.iter().filter(|(_, r)| r.contains_key(check::SOURCE)).map(|(p, _)| p.clone()).collect();
+                known.into_iter().for_each(|p| self.put_together(p, cx));
                 cx.emit(ProjectEvent::Servers);
             }
             lsp::Event::Apply(edit) => {
@@ -688,6 +712,87 @@ impl Project {
             }
         }
         cx.notify();
+    }
+
+    /// Replaces what one source says about a file. Syntax errors step back where a language server is at work,
+    /// because it says the same and more.
+    pub fn report(&mut self, path: PathBuf, source: &str, items: Vec<Diagnostic>, cx: &mut Context<Self>) {
+        let own = self.reports.entry(path.clone()).or_default();
+        if own.get(source).map_or(items.is_empty(), |old| *old == items) {
+            return;
+        }
+        if items.is_empty() { own.remove(source) } else { own.insert(source.to_string(), items) };
+        if own.is_empty() {
+            self.reports.remove(&path);
+        }
+        self.put_together(path, cx);
+        let lines = self
+            .diagnostics
+            .iter()
+            .flat_map(|(path, items)| {
+                let path = self.relative(path);
+                items.iter().filter(|d| d.severity <= Severity::Warning).map(move |d| {
+                    let level = if d.severity == Severity::Error { "error" } else { "warning" };
+                    (path.clone(), format!("{path}:{}: {level}: {}", d.start.line + 1, d.message))
+                })
+            })
+            .collect();
+        self.shared.0.lock().unwrap().problems = lines;
+        cx.emit(ProjectEvent::Problems);
+        cx.notify();
+    }
+
+    fn put_together(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let served = self.servers.is_running(&path) && self.server_status.values().any(|s| *s == lsp::Status::Ready);
+        let mut all: Vec<Diagnostic> = Vec::new();
+        for (source, items) in self.reports.get(&path).into_iter().flatten().filter(|(source, _)| *source != check::SOURCE) {
+            let _ = source;
+            all.extend(items.iter().cloned());
+        }
+        if !served && let Some(items) = self.reports.get(&path).and_then(|r| r.get(check::SOURCE)) {
+            let more: Vec<_> = items.iter().filter(|d| !all.iter().any(|a| a.start.line == d.start.line && a.severity == Severity::Error)).cloned().collect();
+            all.extend(more);
+        }
+        if let Some(buffer) = self.buffer(&path) {
+            buffer.update(cx, |b, cx| b.set_diagnostics(all.clone(), cx));
+        }
+        if all.is_empty() { self.diagnostics.remove(&path); } else { self.diagnostics.insert(path, all); }
+    }
+
+    /// Looks for syntax errors in files that are not open, such as those an agent has just written.
+    pub fn check_files(&mut self, files: Vec<PathBuf>, everything: bool, cx: &mut Context<Self>) -> Task<()> {
+        let files: Vec<PathBuf> = files.into_iter().filter(|p| self.buffer(p).is_none() && !self.is_ignored(p, false)).collect();
+        if files.is_empty() && !everything {
+            return Task::ready(());
+        }
+        self.checking |= everything;
+        cx.notify();
+        let packs = self.packs.clone();
+        let gone: Vec<PathBuf> = files.iter().filter(|p| !p.exists()).cloned().collect();
+        let work = cx.background_executor().spawn(async move { check::check_files(&packs, &files, &Default::default()) });
+        cx.spawn(async move |this, cx| {
+            let found = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if everything {
+                    (this.checking, this.checked) = (false, Some(found.len()));
+                }
+                for path in gone {
+                    this.report(path, check::SOURCE, Vec::new(), cx);
+                }
+                for (path, items) in found {
+                    if this.buffer(&path).is_none() {
+                        this.report(path, check::SOURCE, items, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+    }
+
+    pub fn check_everything(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        let Some(index) = self.index.clone().filter(|_| !self.checking) else { return Task::ready(()) };
+        let files = index.files().into_iter().map(|f| index.root.join(f)).collect();
+        self.check_files(files, true, cx)
     }
 
     /// Problems from a plugin replace the ones it reported for the file before.
@@ -709,32 +814,24 @@ impl Project {
                 b.look_again(cx);
             });
         }
-        let gone: Vec<PathBuf> = self.diagnostics.iter().filter(|(_, l)| l.iter().any(|d| names.contains(&d.source))).map(|(p, _)| p.clone()).collect();
+        let gone: Vec<PathBuf> = self.reports.iter().filter(|(_, r)| r.keys().any(|k| names.contains(k))).map(|(p, _)| p.clone()).collect();
         for path in gone {
             for name in names {
-                let shown = path.to_string_lossy().to_string();
-                self.plugin_problems(name, &shown, &[], cx);
+                self.report(path.clone(), name, Vec::new(), cx);
             }
         }
     }
 
     pub fn plugin_problems(&mut self, source: &str, path: &str, items: &[serde_json::Value], cx: &mut Context<Self>) {
         let path = self.root.clone().unwrap_or_default().join(path);
-        let mut all = self.diagnostics.remove(&path).unwrap_or_default();
-        all.retain(|d| d.source != source);
-        all.extend(items.iter().filter_map(|item| {
+        let found = items.iter().filter_map(|item| {
             let line = (item["line"].as_u64()? as u32).saturating_sub(1);
             let severity = match item["severity"].as_str() { Some("warning") => Severity::Warning, Some("info") => Severity::Info, _ => Severity::Error };
-            Some(Diagnostic { start: Position { line, column: 0 }, end: Position { line, column: 10_000 }, severity, message: item["message"].as_str()?.to_string(), source: source.to_string(), unused: false, raw: serde_json::Value::Null })
-        }));
-        if let Some(buffer) = self.buffer(&path) {
-            buffer.update(cx, |b, cx| b.set_diagnostics(all.clone(), cx));
-        }
-        if !all.is_empty() {
-            self.diagnostics.insert(path, all);
-        }
-        cx.emit(ProjectEvent::Problems);
-        cx.notify();
+            let column = |key: &str| item[key].as_u64().map(|c| c as u32);
+            Some(Diagnostic { start: Position { line, column: column("from").unwrap_or(0) }, end: Position { line, column: column("to").unwrap_or(10_000) }, severity, message: item["message"].as_str()?.to_string(), source: source.to_string(), unused: false, raw: serde_json::Value::Null })
+        });
+        let found = found.collect();
+        self.report(path, source, found, cx);
     }
 
     /// Definition, implementation or usages: from the server when it can answer, else from the index.
@@ -802,6 +899,11 @@ impl Project {
                     Ok(status) => {
                         let moved = status.branch != this.git.branch;
                         if status != this.git {
+                            if this.git == GitStatus::default() && let Some(repo) = &this.repo {
+                                // What is not committed yet is what somebody is working on.
+                                let changed = status.changes.iter().take(300).map(|c| repo.root.join(&c.path)).filter(|p| p.is_file()).collect();
+                                this.check_files(changed, false, cx).detach();
+                            }
                             this.git = status;
                             cx.emit(ProjectEvent::Git);
                             cx.notify();

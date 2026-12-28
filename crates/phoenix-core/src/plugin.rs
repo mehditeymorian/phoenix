@@ -98,7 +98,15 @@ pub struct Snippet {
 
 /// The plugins that come with Phoenix, most wanted first. They are part of the program: nothing is downloaded, and
 /// they are off until the user adds them.
-const BUILT_IN: [(&str, &str); 10] = [
+const BUILT_IN: [(&str, &str); 18] = [
+    ("review", include_str!("../../../plugins/built-in/review.toml")),
+    ("sessions", include_str!("../../../plugins/built-in/sessions.toml")),
+    ("github", include_str!("../../../plugins/built-in/github.toml")),
+    ("overview", include_str!("../../../plugins/built-in/overview.toml")),
+    ("endpoints", include_str!("../../../plugins/built-in/endpoints.toml")),
+    ("deps", include_str!("../../../plugins/built-in/deps.toml")),
+    ("secrets", include_str!("../../../plugins/built-in/secrets.toml")),
+    ("lint", include_str!("../../../plugins/built-in/lint.toml")),
     ("http", include_str!("../../../plugins/built-in/http.toml")),
     ("vim", include_str!("../../../plugins/built-in/vim.toml")),
     ("docker", include_str!("../../../plugins/built-in/docker.toml")),

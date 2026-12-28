@@ -159,6 +159,16 @@ pub fn matched_text(text: &str, positions: &[usize], cx: &App) -> StyledText {
 }
 
 /// A floating surface.
+/// The first letter of a project on a colour of its own, the same everywhere.
+pub fn project_badge(name: &str, side: f32, cx: &App) -> Div {
+    let theme = Theme::of(cx);
+    let initial: String = name.chars().filter(|c| c.is_alphanumeric()).take(1).collect::<String>().to_uppercase();
+    let hash = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    let hue = [0.56, 0.08, 0.38, 0.74, 0.92, 0.13, 0.64][hash as usize % 7];
+    let color = hsla(hue, if theme.dark { 0.42 } else { 0.52 }, if theme.dark { 0.42 } else { 0.47 }, 1.);
+    div().size(px(side)).flex_none().flex().items_center().justify_center().rounded(px(side / 4.)).bg(color).text_color(gpui::white()).text_size(px(side * 0.55)).font_weight(FontWeight::BOLD).child(initial)
+}
+
 pub fn popup(cx: &App) -> Div {
     let theme = Theme::of(cx);
     div()

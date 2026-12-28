@@ -1,0 +1,15 @@
+id = "lint"
+name = "Project Linters"
+description = "Runs the linters a project already uses, such as golangci-lint, Ruff, ESLint, Clippy and ShellCheck, and puts what they find into Problems."
+like = "SonarQube for IDE"
+command = ["phoenix", "plugin", "lint"]
+events = ["saved"]
+
+[[commands]]
+id = "all"
+title = "Run Project Linters"
+
+[[panels]]
+id = "lint"
+title = "Linters"
+icon = "check"

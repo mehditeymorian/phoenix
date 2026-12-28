@@ -3,14 +3,13 @@ use crate::editor::{self, Editor, EditorEvent};
 use crate::settings::{self, Known};
 use crate::theme::Theme;
 use crate::ui::*;
-use crate::workspace::Workspace;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use std::path::{Path, PathBuf};
 
 pub enum ProjectsEvent {
     Close,
-    /// Open it, in a window of its own or in place of this one.
+    /// Open it, in a window of its own or as a tab.
     Open(PathBuf, bool),
     Browse,
     Clone,
@@ -133,9 +132,8 @@ impl Render for ProjectsView {
             let path = row.known.path.clone();
             let gone = !path.is_dir();
             let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-            let initial: String = name.chars().filter(|c| c.is_alphanumeric()).take(1).collect::<String>().to_uppercase();
             let note = if gone { "The folder is gone".to_string() } else { short_path(&path) };
-            let tag = if row.here { Some("this window") } else if row.open { Some("open") } else { None };
+            let tag = if row.here { Some("in front") } else if row.open { Some("open") } else { None };
             let (own, pin, drop, open) = (path.clone(), path.clone(), path.clone(), path.clone());
             let pinned = row.known.pinned;
             let group = SharedString::from(format!("project-{at}"));
@@ -152,7 +150,7 @@ impl Render for ProjectsView {
                 .when(at == self.selected, |d| d.bg(theme.selected))
                 .when(at != self.selected, |d| d.hover(|s| s.bg(theme.hover)))
                 .when(gone, |d| d.opacity(0.55))
-                .child(div().size(px(26.)).flex_none().flex().items_center().justify_center().rounded(px(6.)).bg(theme.accent.opacity(if gone { 0.3 } else { 0.9 })).text_color(theme.on_accent).text_size(px(13.)).font_weight(FontWeight::BOLD).child(initial))
+                .child(project_badge(&name, 26., cx))
                 .child(
                     div()
                         .flex_1()
@@ -193,6 +191,7 @@ impl Render for ProjectsView {
         });
         let rows: Vec<_> = rows.collect();
         let none = rows.is_empty();
+        let tabs = settings::Settings::of(cx).projects_in != "windows";
         let viewport = window.viewport_size();
         let own = if cfg!(target_os = "macos") { "⌘ Enter" } else { "Ctrl+Enter" };
         popup(cx)
@@ -222,23 +221,11 @@ impl Render for ProjectsView {
                     .child(button("projects-new", "New…", false, cx).on_click(cx.listener(|_, _, _, cx| cx.emit(ProjectsEvent::New)))),
             )
             .child(div().id("projects").flex_1().min_h(px(0.)).overflow_y_scroll().track_scroll(&self.scroll).p(px(8.)).flex().flex_col().children(rows).when(none, |d| d.child(div().py(px(30.)).text_center().text_size(px(13.)).text_color(theme.muted).child("No other projects yet. Open a folder, or clone one."))))
-            .child(div().flex_none().h(px(30.)).px(px(16.)).flex().items_center().gap(px(16.)).border_t_1().border_color(theme.border).text_size(px(12.)).text_color(theme.muted).child("Enter opens it here").child(format!("{own} opens a new window")))
+            .child(div().flex_none().h(px(30.)).px(px(16.)).flex().items_center().gap(px(16.)).border_t_1().border_color(theme.border).text_size(px(12.)).text_color(theme.muted).child(if tabs { "Enter opens it as a tab" } else { "Enter opens a window" }).when(tabs, |d| d.child(format!("{own} opens a new window"))))
     }
 }
 
 actions!(projects, [OpenInNewWindow]);
-
-/// Brings a project to the front if it is open somewhere, else opens it. `replace` closes that window once the
-/// new one is there.
-pub fn go_to(path: PathBuf, replace: Option<(AnyWindowHandle, WindowBounds)>, cx: &mut App) {
-    let there = cx.windows().into_iter().find(|w| w.downcast::<Workspace>().is_some_and(|h| h.read(cx).is_ok_and(|w| w.project.read(cx).root.as_ref() == Some(&path))));
-    match there {
-        Some(handle) => {
-            let _ = handle.update(cx, |_, window, _| window.activate_window());
-        }
-        None => crate::open_in_place(path, replace, cx),
-    }
-}
 
 /// The folder a clone would make, from its address.
 pub fn clone_name(address: &str) -> String {

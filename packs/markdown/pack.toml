@@ -2,6 +2,7 @@ id = "markdown"
 name = "Markdown"
 version = "0.1.0"
 grammar = "markdown"
+syntax = "off"
 extensions = ["md", "markdown", "mdx"]
 filenames = []
 badge = "MD"

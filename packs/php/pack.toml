@@ -1,0 +1,17 @@
+id = "php"
+name = "PHP"
+version = "0.1.0"
+grammar = "php"
+extensions = ["php", "phtml"]
+filenames = []
+badge = "PH"
+color = "#7D83B8"
+line_comment = "//"
+block_comment = ["/*", "*/"]
+indent = 4
+
+[server]
+command = "intelephense"
+args = ["--stdio"]
+package = "npm:intelephense"
+roots = ["composer.json"]

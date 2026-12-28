@@ -25,3 +25,13 @@ kotlin tree-sitter-kotlin-ng 1.1.0 src
 lua tree-sitter-lua 0.5.0 src
 proto tree-sitter-proto 0.6.1 src
 zig tree-sitter-zig 1.1.2 src
+xml tree-sitter-xml 0.7.0 xml/src
+make tree-sitter-make 1.1.1 src
+ini tree-sitter-ini 1.4.0 src
+nginx tree-sitter-nginx 1.0.1 src
+graphql tree-sitter-graphql 0.3.0 src
+php tree-sitter-php 0.26.0 php/src
+csharp tree-sitter-c-sharp 0.25.1 src
+cmake tree-sitter-cmake 0.7.6 src
+svelte tree-sitter-svelte-ng 1.0.2 src
+dart tree-sitter-dart 0.3.0 src

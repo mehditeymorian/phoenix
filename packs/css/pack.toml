@@ -2,6 +2,7 @@ id = "css"
 name = "CSS"
 version = "0.1.0"
 grammar = "css"
+syntax = "brackets"
 extensions = ["css"]
 filenames = []
 badge = "#"

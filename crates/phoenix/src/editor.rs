@@ -67,6 +67,10 @@ pub struct CompletionMenu {
     pub scroll: UniformListScrollHandle,
     /// Names of a plugin, which may hold signs such as - and $.
     plain: bool,
+    /// The user moved through it, so Tab is about the list and not about the grey text.
+    touched: bool,
+    /// A language server is still thinking; its answer joins these.
+    early: bool,
 }
 
 impl CompletionMenu {
@@ -105,6 +109,11 @@ pub struct Editor {
     pub completion: Option<CompletionMenu>,
     pub card: Option<Card>,
     pub marked: Option<Range<usize>>,
+    /// Grey text at an offset: how the line could go on. Tab takes it.
+    pub ghost: Option<(usize, String)>,
+    guessing: Task<()>,
+    /// Code like this file's, to guess from. Read once, at the first keystroke.
+    corpus: Option<std::sync::Arc<Vec<String>>>,
     pub folded: Vec<(u32, u32)>,
     pub matches: Vec<Range<usize>>,
     pub occurrences: Vec<Range<usize>>,
@@ -139,6 +148,17 @@ impl Focusable for Editor {
     }
 }
 
+/// How often each completion was chosen since the app started.
+#[derive(Default)]
+struct Learned(std::collections::HashMap<String, i32>);
+impl Global for Learned {}
+
+/// Half a megabyte around an offset, for files too large to go through on every key.
+fn nearby(text: &str, at: usize) -> Range<usize> {
+    let floor = |i: usize| phoenix_core::lsp::floor_boundary(text, i);
+    floor(at.saturating_sub(1 << 18))..floor((at + (1 << 18)).min(text.len()))
+}
+
 const OPEN: [(char, char); 6] = [('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\''), ('`', '`')];
 
 impl Editor {
@@ -153,6 +173,7 @@ impl Editor {
             cx.on_blur(&focus, window, |this, _, cx| {
                 this.focused = false;
                 this.completion = None;
+                this.ghost = None;
                 this.card = None;
                 this.blink_on = false;
                 this.blink = Task::ready(());
@@ -175,6 +196,9 @@ impl Editor {
             completion: None,
             card: None,
             marked: None,
+            ghost: None,
+            guessing: Task::ready(()),
+            corpus: None,
             folded: Vec::new(),
             matches: Vec::new(),
             occurrences: Vec::new(),
@@ -253,7 +277,7 @@ impl Editor {
                 let folds = &self.buffer.read(cx).folds;
                 self.folded.retain(|f| folds.contains(f));
             }
-            BufferEvent::Saved => {}
+            BufferEvent::Saved | BufferEvent::Checked => {}
         }
         cx.notify();
     }
@@ -315,6 +339,9 @@ impl Editor {
             merged.push(s);
         }
         self.selections = merged;
+        if self.ghost.as_ref().is_some_and(|g| g.0 != self.head()) {
+            self.ghost = None;
+        }
         self.reveal = Some(reveal);
         self.card = None;
         self.unfold_carets(cx);
@@ -528,6 +555,7 @@ impl Editor {
     }
 
     fn after_typing(&mut self, c: char, cx: &mut Context<Self>) {
+        self.guess(Some(c), cx);
         // Right after `from` or `join` the tables are the whole question.
         if c == ' ' && self.completer.is_some() {
             let before = self.buffer.read(cx).text()[..self.head()].trim_end().rsplit(char::is_whitespace).next().unwrap_or("").to_lowercase();
@@ -537,6 +565,15 @@ impl Editor {
         }
         if self.mode != Mode::Code {
             return;
+        }
+        if !Settings::of(cx).complete_while_typing {
+            // Only what the user asked for stays up to date.
+            if self.completion.is_some() { self.filter_completion(cx) }
+            if c == '(' || c == ',' { self.request_signature(cx) }
+            return;
+        }
+        if c == '/' && self.path_typed(cx).is_some() {
+            return self.request_completion(false, cx);
         }
         if c.is_alphanumeric() || c == '_' {
             if self.completion.is_some() {
@@ -574,8 +611,13 @@ impl Editor {
         if self.mode == Mode::Line {
             return cx.emit(EditorEvent::Confirm);
         }
-        if self.completion.is_some() {
-            return self.accept_completion(cx);
+        if let Some(menu) = &self.completion {
+            // A word that is already complete needs a new line, not itself.
+            let done = !menu.touched && self.buffer.read(cx).text().get(menu.start..self.head()) == Some(menu.item(menu.selected).insert.as_str());
+            if !done {
+                return self.accept_completion(cx);
+            }
+            self.completion = None;
         }
         let unit = self.indent_unit(cx);
         let mut split = false;
@@ -603,6 +645,7 @@ impl Editor {
             let end = buffer.line_range(line).end;
             self.select(vec![Selection::caret(end)], Reveal::Fit, cx);
         }
+        self.guess(None, cx);
     }
 
     fn open_line(&mut self, above: bool, cx: &mut Context<Self>) {
@@ -644,6 +687,7 @@ impl Editor {
         if self.completion.is_some() {
             self.filter_completion(cx);
         }
+        self.guess(None, cx);
     }
 
     fn delete_to(&mut self, cx: &mut Context<Self>, target: impl Fn(&Buffer, usize) -> usize) {
@@ -691,6 +735,9 @@ impl Editor {
     fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode != Mode::Code {
             return window.focus_next(cx);
+        }
+        if self.ghost.is_some() && self.completion.as_ref().is_none_or(|m| !m.touched) {
+            return self.accept_ghost(false, cx);
         }
         if self.completion.is_some() {
             return self.accept_completion(cx);
@@ -989,7 +1036,8 @@ impl Editor {
     }
 
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        if self.completion.take().is_some() || self.card.take().is_some() {
+        let ghost = self.ghost.take().is_some();
+        if self.completion.take().is_some() || self.card.take().is_some() || ghost {
             return cx.notify();
         }
         self.stops.clear();
@@ -1018,12 +1066,16 @@ impl Editor {
 
     // ---------------------------------------------------------------- code intelligence
 
-    /// Words for completion when no language server is available.
-    fn local_completions(&self, prefix: &str, cx: &App) -> Vec<Completion> {
+    /// What the text itself offers: names after a dot, else words nearby, keywords, and names from the index.
+    fn local_completions(&self, prefix: &str, start: usize, cx: &App) -> Vec<Completion> {
+        use phoenix_core::suggest;
         let buffer = self.buffer.read(cx);
-        let item = |label: String, detail: String, kind: u8| Completion {
+        let text = buffer.text();
+        let (text, at) = if text.len() > 1 << 20 { let r = nearby(text, start); (&text[r.clone()], start - r.start) } else { (text, start) };
+        // Words of a file say nothing about order, so nearness does.
+        let item = |rank: usize, label: String, detail: String, kind: u8| Completion {
             filter: label.clone(),
-            sort: label.clone(),
+            sort: format!("{rank:06}"),
             insert: label.clone(),
             label,
             detail,
@@ -1033,22 +1085,118 @@ impl Editor {
             extra: Vec::new(),
             raw: serde_json::Value::Null,
         };
-        let mut seen = std::collections::HashSet::new();
-        let mut items: Vec<Completion> = buffer
-            .text()
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .filter(|w| w.len() > 2 && *w != prefix && !w.starts_with(|c: char| c.is_ascii_digit()) && seen.insert(*w))
-            .take(3000)
-            .map(|w| item(w.to_string(), String::new(), 1))
-            .collect();
+        let before = text[..at].trim_end_matches(['.', ':']);
+        if before.len() < at {
+            let from = before.char_indices().rev().take_while(|c| c.1.is_alphanumeric() || c.1 == '_').last().map_or(before.len(), |c| c.0);
+            return suggest::members(text, &before[from..], at).into_iter().enumerate().map(|(i, n)| item(i, n, String::new(), 5)).collect();
+        }
+        let mut items: Vec<Completion> = suggest::words(text, at, prefix, 1500).into_iter().enumerate().map(|(i, w)| item(i, w, String::new(), 1)).collect();
+        for word in buffer.keywords() {
+            if !items.iter().take(200).any(|i| i.label == *word) {
+                items.push(item(40, word.clone(), String::new(), 14));
+            }
+        }
         if prefix.len() > 1
             && let Some(index) = self.project.as_ref().and_then(|p| p.upgrade()).and_then(|p| p.read(cx).index.clone())
         {
-            for hit in index.find_symbols(prefix, false, 30) {
-                items.push(item(hit.name, hit.path.rsplit('/').next().unwrap_or_default().to_string(), 3));
+            for (i, hit) in index.find_symbols(prefix, false, 30).into_iter().enumerate() {
+                let known = items.iter_mut().find(|k| k.label == hit.name);
+                let detail = hit.path.rsplit('/').next().unwrap_or_default().to_string();
+                match known {
+                    Some(known) => known.detail = detail,
+                    None => items.push(item(100 + i, hit.name, detail, 3)),
+                }
             }
         }
         items
+    }
+
+    /// The path being written in quotes at the caret, if it looks like one: (where it starts, the text).
+    fn path_typed(&self, cx: &App) -> Option<(usize, String)> {
+        let buffer = self.buffer.read(cx);
+        let head = self.head();
+        let line = buffer.line_range(buffer.line_of(head)).start;
+        let before = &buffer.text()[line..head];
+        let from = before.rfind(['"', '\'', '`', '(', ' ', '='])? + 1;
+        let typed = &before[from..];
+        let quoted = matches!(before.as_bytes()[from - 1], b'"' | b'\'' | b'`');
+        let looks = typed.starts_with("./") || typed.starts_with("../") || (quoted && typed.contains('/') && !typed.contains("//"));
+        looks.then(|| (line + from, typed.to_string()))
+    }
+
+    /// Whether the caret is in a comment or a string, where a list of names only gets in the way.
+    fn in_prose(&self, cx: &App) -> bool {
+        let buffer = self.buffer.read(cx);
+        let at = self.head().saturating_sub(1);
+        let Some(mut node) = buffer.tree().and_then(|t| t.root_node().descendant_for_byte_range(at, at + 1)) else { return false };
+        for _ in 0..4 {
+            let kind = node.kind();
+            if kind.contains("comment") || (kind.contains("string") && !kind.contains("substitution") && buffer.manifest.as_ref().is_some_and(|m| !["yaml", "json", "toml"].contains(&m.id.as_str()))) {
+                return true;
+            }
+            if kind.contains("interpolation") || kind.contains("substitution") {
+                return false;
+            }
+            match node.parent() { Some(parent) => node = parent, None => break }
+        }
+        false
+    }
+
+    // ---------------------------------------------------------------- grey text
+
+    /// Guesses how the line goes on. What is typed along the guess keeps it, without a flicker.
+    fn guess(&mut self, typed: Option<char>, cx: &mut Context<Self>) {
+        let head = self.head();
+        let kept = match (self.ghost.take(), typed) {
+            (Some((at, text)), Some(c)) if at + c.len_utf8() == head => text.strip_prefix(c).filter(|t| !t.trim().is_empty()).map(str::to_string),
+            _ => None,
+        };
+        self.ghost = kept.map(|t| (head, t));
+        self.guessing = Task::ready(());
+        let buffer = self.buffer.read(cx);
+        let wanted = self.mode == Mode::Code && Settings::of(cx).inline_suggestions && self.selections.len() == 1 && buffer.len() < 1 << 20
+            && buffer.manifest.as_ref().is_some_and(|m| m.id != "markdown")
+            && !buffer.path.as_ref().and_then(|p| p.file_name()).is_some_and(|n| n.to_string_lossy().starts_with(".env"));
+        if !wanted {
+            return;
+        }
+        let Some(path) = buffer.path.clone() else { return };
+        let index = self.project.as_ref().and_then(|p| p.upgrade()).and_then(|p| p.read(cx).index.clone());
+        let (text, corpus) = (self.buffer.update(cx, |b, _| b.snapshot()), self.corpus.clone());
+        self.guessing = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(45)).await;
+            let work = cx.background_executor().spawn(async move {
+                let corpus = corpus.unwrap_or_else(|| {
+                    let files = index.map(|i| { let file = path.strip_prefix(&i.root).unwrap_or(&path).to_string_lossy().to_string(); phoenix_core::suggest::neighbours(&i.files(), &file, &i.root) }).unwrap_or_default();
+                    let mut size = 0;
+                    std::sync::Arc::new(files.into_iter().filter(|f| std::fs::metadata(f).is_ok_and(|m| m.len() < 100_000)).take_while(|f| { size += std::fs::metadata(f).map_or(0, |m| m.len()); size < 1_500_000 }).filter_map(|f| std::fs::read_to_string(f).ok()).collect())
+                });
+                (phoenix_core::suggest::rest_of_line(&text, head, &corpus), corpus)
+            });
+            let (guess, corpus) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.corpus = Some(corpus);
+                if this.focused && this.head() == head && this.selections.len() == 1 && this.selections[0].is_empty() {
+                    this.ghost = guess.map(|g| (head, g));
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    fn accept_ghost(&mut self, one_word: bool, cx: &mut Context<Self>) {
+        let Some((at, text)) = self.ghost.take() else { return };
+        let end = if one_word { word_right(&text, 0).max(1) } else { text.len() };
+        let end = phoenix_core::lsp::floor_boundary(&text, end).max(text.chars().next().map_or(0, char::len_utf8));
+        self.completion = None;
+        let results = self.replace(vec![(at..at, text[..end].to_string())], false, cx);
+        let Some(done) = results.first() else { return };
+        self.select(vec![Selection::caret(done.end)], Reveal::Fit, cx);
+        if end < text.len() {
+            self.ghost = Some((done.end, text[end..].to_string()));
+        } else {
+            self.guess(None, cx);
+        }
     }
 
     pub fn request_completion(&mut self, manual: bool, cx: &mut Context<Self>) {
@@ -1073,7 +1221,7 @@ impl Editor {
                         let typed = before.char_indices().map(|(i, _)| i).find(|i| { let t = before[*i..].to_lowercase(); items.iter().any(|(l, _)| l.to_lowercase().starts_with(&t)) }).unwrap_or(before.len());
                         let start = if typed < before.len() { from + typed } else { start };
                         let items = items.into_iter().enumerate().map(|(i, (label, detail))| Completion { filter: label.clone(), sort: format!("{i:05}"), insert: label.clone(), label, detail, kind: 6, is_snippet: false, replace: None, extra: Vec::new(), raw: serde_json::Value::Null }).collect();
-                        this.completion = Some(CompletionMenu { all: items, shown: Vec::new(), selected: 0, start, scroll: UniformListScrollHandle::new(), plain: true });
+                        this.completion = Some(CompletionMenu { all: items, shown: Vec::new(), selected: 0, start, scroll: UniformListScrollHandle::new(), plain: true, touched: false, early: false });
                         this.filter_completion(cx);
                     });
                 });
@@ -1093,6 +1241,19 @@ impl Editor {
         let start = self.buffer.read(cx).word_at(head).start;
         let prefix = self.buffer.read(cx).text()[start..head].to_string();
         let after_dot = self.buffer.read(cx).text()[..start].ends_with(['.', ':']);
+        if self.mode == Mode::Code && self.completer.is_none() && let Some((from, typed)) = self.path_typed(cx) {
+            let (path, root) = (self.buffer.read(cx).path.clone(), self.project.as_ref().and_then(|p| p.upgrade()).and_then(|p| p.read(cx).root.clone()));
+            let found = path.map(|p| phoenix_core::suggest::paths(&typed, &p, root.as_deref())).unwrap_or_default();
+            if !found.is_empty() {
+                let start = from + typed.rfind('/').map_or(0, |i| i + 1);
+                let items = found.into_iter().enumerate().map(|(i, (name, folder))| Completion {
+                    label: name.clone(), detail: String::new(), kind: if folder { 19 } else { 17 }, filter: name.clone(), sort: format!("{i:06}"), insert: name,
+                    is_snippet: false, replace: None, extra: Vec::new(), raw: serde_json::Value::Null,
+                }).collect();
+                self.completion = Some(CompletionMenu { all: items, shown: Vec::new(), selected: 0, start, scroll: UniformListScrollHandle::new(), plain: true, touched: false, early: false });
+                return self.filter_completion(cx);
+            }
+        }
         if !manual && prefix.is_empty() && !after_dot {
             return;
         }
@@ -1100,13 +1261,18 @@ impl Editor {
             let items = completer(self.buffer.read(cx).text(), head, cx);
             return self.show_completion(items, start, cx);
         }
+        // Plain text and prose: only when asked.
+        if !manual && (self.in_prose(cx) || self.buffer.read(cx).manifest.as_ref().is_none_or(|m| m.id == "markdown")) {
+            return;
+        }
         let position = self.position(cx);
         let buffer = self.buffer.clone();
-        let Some(project) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
-        let session = project.update(cx, |p, cx| p.session(&buffer, true, cx));
+        let session = self.project.as_ref().and_then(|p| p.upgrade()).and_then(|project| project.update(cx, |p, cx| p.session(&buffer, true, cx)));
+        // One letter fits nearly every word, so the text alone waits for the second.
+        let enough = manual || after_dot || prefix.chars().count() > 1;
         let Some((server, language, document)) = session else {
-            if !after_dot {
-                let items = self.local_completions(&prefix, cx);
+            if enough {
+                let items = self.local_completions(&prefix, start, cx);
                 self.show_completion(items, start, cx);
             }
             return;
@@ -1115,15 +1281,43 @@ impl Editor {
             if !manual {
                 cx.background_executor().timer(Duration::from_millis(25)).await;
             }
-            let answer = ask(|reply| server.complete(language, document, position, reply)).await;
-            let _ = this.update(cx, |this, cx| match answer {
-                Ok(Ok(items)) => this.show_completion(items, start, cx),
-                _ => {
-                    let items = this.local_completions(&prefix, cx);
-                    this.show_completion(items, start, cx);
+            let mut answer = Box::pin(ask(|reply| server.complete(language, document, position, reply)));
+            // A server that is starting or busy must not keep anyone waiting: what the text knows shows first.
+            let patience = Box::pin(cx.background_executor().timer(Duration::from_millis(130)));
+            let answer = match futures::future::select(&mut answer, patience).await {
+                futures::future::Either::Left((answer, _)) => answer,
+                futures::future::Either::Right(_) => {
+                    let shown = this.update(cx, |this, cx| {
+                        if enough && this.completion.is_none() && this.word_start(cx) == start {
+                            let typed = this.buffer.read(cx).text()[start..this.head()].to_string();
+                            let items = this.local_completions(&typed, start, cx);
+                            this.show_completion(items, start, cx);
+                            if let Some(menu) = &mut this.completion { menu.early = true }
+                        }
+                    });
+                    if shown.is_err() { return }
+                    answer.await
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.word_start(cx) != start {
+                    return;
+                }
+                match answer {
+                    Ok(Ok(items)) if !items.is_empty() => this.show_completion(items, start, cx),
+                    _ if enough && this.completion.is_none() => {
+                        let typed = this.buffer.read(cx).text()[start..this.head()].to_string();
+                        let items = this.local_completions(&typed, start, cx);
+                        this.show_completion(items, start, cx);
+                    }
+                    _ => {}
                 }
             });
         });
+    }
+
+    fn word_start(&self, cx: &App) -> usize {
+        self.buffer.read(cx).word_at(self.head()).start
     }
 
     fn show_completion(&mut self, mut items: Vec<Completion>, start: usize, cx: &mut Context<Self>) {
@@ -1143,9 +1337,16 @@ impl Editor {
                 raw: serde_json::Value::Null,
             }));
         }
-        self.completion =
-            Some(CompletionMenu { all: items, shown: Vec::new(), selected: 0, start, scroll: UniformListScrollHandle::new(), plain: false });
+        // The answer of a server takes the place of the first list, and the choice made there stays.
+        let chosen = self.completion.as_ref().filter(|m| m.early && m.touched).map(|m| m.item(m.selected).label.clone());
+        self.completion = Some(CompletionMenu { all: items, shown: Vec::new(), selected: 0, start, scroll: UniformListScrollHandle::new(), plain: false, touched: chosen.is_some(), early: false });
         self.filter_completion(cx);
+        if let (Some(label), Some(menu)) = (chosen, &mut self.completion)
+            && let Some(at) = (0..menu.shown.len()).find(|i| menu.item(*i).label == label)
+        {
+            menu.selected = at;
+            menu.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
     }
 
     fn filter_completion(&mut self, cx: &mut Context<Self>) {
@@ -1170,7 +1371,10 @@ impl Editor {
             })
             .collect();
         let all = &menu.all;
-        shown.sort_by(|a, b| (b.0 / 100).cmp(&(a.0 / 100)).then_with(|| all[a.1].sort.cmp(&all[b.1].sort)));
+        // What was chosen before is likely to be wanted again.
+        let learned = cx.try_global::<Learned>();
+        let often = |i: usize| learned.and_then(|l| l.0.get(&all[i].label)).copied().unwrap_or(0).min(4);
+        shown.sort_by(|a, b| (b.0 / 100 + often(b.1)).cmp(&(a.0 / 100 + often(a.1))).then_with(|| all[a.1].sort.cmp(&all[b.1].sort)));
         shown.truncate(200);
         // A menu that only repeats what was typed is noise.
         let pointless = shown.is_empty() || (shown.len() == 1 && all[shown[0].1].insert == typed);
@@ -1186,6 +1390,8 @@ impl Editor {
     pub fn accept_completion(&mut self, cx: &mut Context<Self>) {
         let Some(menu) = self.completion.take() else { return };
         let item = menu.item(menu.selected).clone();
+        *cx.default_global::<Learned>().0.entry(item.label.clone()).or_default() += 1;
+        self.ghost = None;
         let head = self.head();
         let buffer = self.buffer.read(cx);
         let range = match item.replace {
@@ -1475,8 +1681,7 @@ impl Editor {
         let element = moves!(element,
             Left => (false, left), Right => (false, right),
             SelectLeft => (true, |b, s| previous_boundary(b.text(), s.head)), SelectRight => (true, |b, s| next_boundary(b.text(), s.head)),
-            WordLeft => (false, |b, s| word_left(b.text(), s.head)), WordRight => (false, |b, s| word_right(b.text(), s.head)),
-            SelectWordLeft => (true, |b, s| word_left(b.text(), s.head)), SelectWordRight => (true, |b, s| word_right(b.text(), s.head)),
+            WordLeft => (false, |b, s| word_left(b.text(), s.head)), SelectWordLeft => (true, |b, s| word_left(b.text(), s.head)), SelectWordRight => (true, |b, s| word_right(b.text(), s.head)),
             LineStart => (false, |b, s| smart_start(b, s.head)), SelectLineStart => (true, |b, s| smart_start(b, s.head)),
             LineEnd => (false, |b, s| b.line_range(b.line_of(s.head)).end), SelectLineEnd => (true, |b, s| b.line_range(b.line_of(s.head)).end),
             DocStart => (false, |_, _| 0), DocEnd => (false, |b, _| b.len()),
@@ -1485,6 +1690,7 @@ impl Editor {
         element
             .on_action(cx.listener(|this, _: &Up, _, cx| match (&mut this.completion, this.mode) {
                 (Some(menu), _) => {
+                    menu.touched = true;
                     menu.selected = menu.selected.checked_sub(1).unwrap_or(menu.shown.len() - 1);
                     menu.scroll.scroll_to_item(menu.selected, ScrollStrategy::Nearest);
                     cx.notify();
@@ -1494,12 +1700,16 @@ impl Editor {
             }))
             .on_action(cx.listener(|this, _: &Down, _, cx| match (&mut this.completion, this.mode) {
                 (Some(menu), _) => {
+                    menu.touched = true;
                     menu.selected = (menu.selected + 1) % menu.shown.len();
                     menu.scroll.scroll_to_item(menu.selected, ScrollStrategy::Nearest);
                     cx.notify();
                 }
                 (None, Mode::Line) => cx.propagate(),
                 _ => this.move_vertically(1, false, cx),
+            }))
+            .on_action(cx.listener(|this, _: &WordRight, _, cx| {
+                if this.ghost.is_some() { this.accept_ghost(true, cx) } else { this.move_carets(false, cx, |b, s| word_right(b.text(), s.head)) }
             }))
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_vertically(-1, true, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_vertically(1, true, cx)))

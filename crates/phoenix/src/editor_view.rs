@@ -146,7 +146,9 @@ impl Layout {
         let line = buffer.line_of(offset);
         let row = editor.row_of(line as u32);
         let drawn = self.rows.get(row.checked_sub(self.first_row)?)?;
-        Some(point(self.x(drawn, offset - buffer.line_range(line).start, true), self.row_top(row)))
+        // The caret stands before the grey text, not after it.
+        let after = editor.ghost.as_ref().is_none_or(|g| g.0 != offset);
+        Some(point(self.x(drawn, offset - buffer.line_range(line).start, after), self.row_top(row)))
     }
 }
 
@@ -276,12 +278,17 @@ impl Element for EditorElement {
             for line in lines {
                 let range = buffer.line_range(line as usize);
                 let source = &buffer.text()[range.clone()];
-                let hints: Vec<(usize, String)> = buffer
+                let ghost = editor.ghost.as_ref().filter(|g| range.contains(&g.0) || g.0 == range.end).map(|g| (g.0 - range.start, g.1.clone()));
+                let mut hints: Vec<(usize, String)> = buffer
                     .hints
                     .iter()
                     .filter(|(p, _)| show_hints && p.line == line)
                     .map(|(p, label)| (p.column as usize, format!("{} ", label.trim())))
                     .collect();
+                if let Some(ghost) = &ghost {
+                    hints.push(ghost.clone());
+                    hints.sort_by_key(|h| h.0);
+                }
                 let codes = if logs && (source.contains('\x1b') || carry != log::Look::default()) { log::line(source, &mut carry) } else { Default::default() };
                 let shown = Shown::without(source, &hints, tab, &codes.hidden);
                 debug_assert!(!password);
@@ -319,6 +326,10 @@ impl Element for EditorElement {
                     }
                 }
                 for hint in &shown.hints {
+                    if ghost.as_ref().is_some_and(|g| shown.text[hint.clone()] == g.1) {
+                        painter.color(hint.clone(), theme.faint);
+                        continue;
+                    }
                     painter.hint(hint.start..hint.end.saturating_sub(1).max(hint.start), theme.faint);
                 }
                 for d in buffer.diagnostics.iter().filter(|d| d.start.line <= line && line <= d.end.line) {
@@ -424,7 +435,7 @@ impl EditorElement {
         let faint = Theme::of(cx).faint;
         let quiet = editor.selections.len() == 1 && editor.selections[0].is_empty();
         let marked: Vec<(u32, &String)> = buffer.marks.values().flatten().filter_map(|m| if let crate::plugins::Drawn::Note(t) = &m.what { Some((m.line, t)) } else { None }).collect();
-        let whisper = editor.whisper.as_ref().filter(|w| !w.1.is_empty() && quiet && editor.notes.is_empty());
+        let whisper = editor.whisper.as_ref().filter(|w| editor.ghost.is_none() && !w.1.is_empty() && quiet && editor.notes.is_empty());
         if editor.notes.is_empty() && marked.is_empty() && whisper.is_none() {
             return;
         }
@@ -1132,7 +1143,7 @@ impl Editor {
             .border_color(theme.border)
             .text_size(px(11.))
             .text_color(theme.faint)
-            .child("Enter or Tab to insert");
+            .child(if self.ghost.is_some() { "Enter inserts it, Tab takes the grey text" } else { "Enter or Tab to insert" });
         let view = popup(cx).w(px(480.)).pt(px(4.)).flex().flex_col().gap(px(4.)).child(list).child(footer);
         Some(floating(at, line_height, view))
     }

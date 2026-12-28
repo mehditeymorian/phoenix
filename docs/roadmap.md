@@ -18,6 +18,8 @@ Researched in December 2026.
 | Opening on a Mac | Apps that are not notarised are refused, and [Homebrew no longer helps](https://github.com/Homebrew/brew/issues/20755) | An install script and updates from inside the app, neither of which macOS refuses | 0.5 |
 | Ten useful plugins | Bracket colours and blame styles [cost money](https://plugins.jetbrains.com/plugin/10080-rainbow-brackets), the HTTP client needs a paid IDE, `.ignore` templates grow old, Docker's client falls behind the daemon | All free and part of the app, off until added. Templates come fresh from GitHub, and Docker is the user's own command | 0.6 |
 
+| Working with agents | Diffs show what is not committed, but agents commit; several agents mean several windows | Review compares with the last time you looked. Projects and worktrees are tabs of one window | 0.7 |
+
 Found in GoLand and added in 0.5: bookmarks, recent locations, TODO comments, paste from history, scratch files, quick definition, sticky lines, the problems widget, project switching, custom shortcuts.
 
 ## Later

@@ -24,11 +24,17 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub quiet: Vec<String>,
     pub inlay_hints: bool,
+    /// Opens the list of completions while you type. Off, it waits for its shortcut.
+    pub complete_while_typing: bool,
+    /// Shows how a line could go on, in grey. Learned from the project's own code, on this computer.
+    pub inline_suggestions: bool,
     /// `on-demand` starts a language server at the first edit or semantic request, `always` when a file
     /// opens, `off` never.
     pub language_servers: String,
     /// Minutes without use before a language server is stopped.
     pub idle_minutes: u64,
+    /// Where another project opens: `tabs` of one window, or `windows`.
+    pub projects_in: String,
     /// Named arrangements of tool windows.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub layouts: std::collections::BTreeMap<String, crate::workspace::layout::Tools>,
@@ -67,8 +73,11 @@ impl Default for Settings {
             keymap: "IntelliJ".into(),
             quiet: Vec::new(),
             inlay_hints: true,
+            complete_while_typing: true,
+            inline_suggestions: true,
             language_servers: "on-demand".into(),
             idle_minutes: 10,
+            projects_in: "tabs".into(),
             layouts: Default::default(),
             keys: Default::default(),
             rainbow: Vec::new(),

@@ -2,6 +2,8 @@ id = "go"
 name = "Go"
 version = "0.3.0"
 grammar = "go"
+confirm = { command = ["gofmt", "-e"], pattern = '^<standard input>:(?P<line>\d+):(?P<column>\d+): (?P<message>.*)' }
+syntax = "brackets"
 extensions = ["go"]
 filenames = []
 badge = "GO"

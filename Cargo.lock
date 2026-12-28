@@ -3870,7 +3870,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -3895,7 +3895,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-core"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3916,11 +3916,12 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "tree-sitter",
  "tree-sitter-language",
+ "yaml-rust2",
 ]
 
 [[package]]
 name = "phoenix-db"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "mysql",
@@ -3933,7 +3934,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-plugins"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

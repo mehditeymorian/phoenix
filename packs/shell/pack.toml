@@ -2,6 +2,8 @@ id = "shell"
 name = "Shell"
 version = "0.1.0"
 grammar = "bash"
+confirm = { command = ["bash", "-n"], pattern = 'line (?P<line>\d+): (?P<message>.*)' }
+syntax = "off"
 extensions = ["sh", "bash", "zsh"]
 filenames = [".bashrc", ".zshrc", ".profile"]
 badge = "$_"

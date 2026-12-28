@@ -57,6 +57,8 @@ fn tools(host: &dyn Host) -> Value {
         json!({"name": "find_files", "description": "Find files by part of their name or path.",
             "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}}),
     ];
+    tools.push(json!({"name": "check_syntax", "description": "Syntax errors in one file, a folder or the whole project, for every language, without building anything. Fast enough to run after each edit.",
+        "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "File or folder, relative to the project. Leave out for everything."}}}}));
     if host.problems(None).is_some() {
         tools.push(json!({"name": "find_usages", "description": "Exact usages of a symbol, resolved by the language server rather than by text. Give the file and line where the symbol appears.",
             "inputSchema": {"type": "object", "properties": {"path": path, "line": {"type": "integer", "description": "1-based"}, "symbol": {"type": "string"}}, "required": ["path", "line", "symbol"]}}));
@@ -129,6 +131,26 @@ pub fn call(host: &dyn Host, name: &str, args: &Value) -> Result<String> {
             let line = args["line"].as_u64().context("`line` is required")?.saturating_sub(1) as u32;
             let usages = host.usages(text("path")?, line, text("symbol")?).context("needs the project open in Phoenix")??;
             usages.into_iter().map(|(path, line, text)| format!("{path}:{}: {}", line + 1, text.trim())).collect()
+        }
+        "check_syntax" => {
+            static PACKS: std::sync::OnceLock<Arc<Registry>> = std::sync::OnceLock::new();
+            let packs = PACKS.get_or_init(Registry::everything);
+            let wanted = args["path"].as_str().unwrap_or_default().trim_start_matches("./").trim_matches('/');
+            let files: Vec<PathBuf> = if index.root.join(wanted).is_file() {
+                vec![index.root.join(wanted)]
+            } else {
+                index.files().into_iter().filter(|f| wanted.is_empty() || f.strip_prefix(wanted).is_some_and(|r| r.starts_with('/'))).map(|f| index.root.join(f)).collect()
+            };
+            let found = crate::check::check_files(packs, &files, &AtomicBool::new(false));
+            let count = found.len();
+            let mut lines: Vec<String> = found.into_iter().flat_map(|(path, items)| {
+                let path = path.strip_prefix(&index.root).unwrap_or(&path).display().to_string();
+                items.into_iter().map(move |d| format!("{path}:{}:{}: {}", d.start.line + 1, d.start.column + 1, d.message))
+            }).take(200).collect();
+            if lines.is_empty() {
+                lines.push(format!("No syntax errors in {count} file{}", if count == 1 { "" } else { "s" }));
+            }
+            lines
         }
         "problems" => host.problems(args["path"].as_str()).context("needs the project open in Phoenix")?,
         "editor_focus" => vec![host.focus().unwrap_or_else(|| "No file is open".into())],

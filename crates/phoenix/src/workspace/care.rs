@@ -73,6 +73,7 @@ impl Workspace {
             _ => (text, label, key),
         };
         let need = Rc::new(need);
+        let lacking = self.project.read(cx).lacking.clone();
         Some(
             div()
                 .flex_none()
@@ -89,6 +90,14 @@ impl Workspace {
                     Settings::change(cx, |s| s.quiet.push(key));
                     cx.notify();
                 })))
+                .when(matches!(*need, Need::Language(..)) && lacking.len() > 1, |d| {
+                    let names: Vec<String> = lacking.iter().map(|m| m.0.name.clone()).collect();
+                    let tip = names.join(", ");
+                    d.child(button("need-all", format!("Add all {} this project uses", names.len()), false, cx).h(px(24.)).tooltip(move |_, cx| tooltip(tip.clone().into(), cx)).on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus_code(window, cx);
+                        this.add_languages("Every language of this project".into(), lacking.iter().map(|m| m.1.clone()).collect(), cx);
+                    })))
+                })
                 .child(button("need", label, true, cx).h(px(24.)).on_click(cx.listener(move |this, _, window, cx| {
                     // The bar goes away with its button, and typing goes on in the file.
                     if let Some(focus) = this.active_tab().map(|t| t.focus(cx)) {
@@ -165,8 +174,12 @@ impl Workspace {
     }
 
     pub fn add_language(&mut self, name: String, dir: PathBuf, cx: &mut Context<Self>) {
+        self.add_languages(name, vec![dir], cx);
+    }
+
+    pub fn add_languages(&mut self, name: String, dirs: Vec<PathBuf>, cx: &mut Context<Self>) {
         let packs = self.project.read(cx).packs.clone();
-        let work = cx.background_executor().spawn(async move { packs.install_from(&dir) });
+        let work = cx.background_executor().spawn(async move { dirs.iter().try_for_each(|dir| packs.install_from(dir)) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| match result {

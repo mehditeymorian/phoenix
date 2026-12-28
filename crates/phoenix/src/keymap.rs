@@ -13,7 +13,7 @@ actions!(
         AgentTool, ToggleBreakpoint, Resume, StepOver, StepInto, StepOut, SplitRight, ToggleTheme, AskAgent, HideTools, LanguagePacks, Engines,
         BiggerText, SmallerText, NewTerminal, SelectInProject, Fetch, MergeBranch, RebaseBranch, Stash, Unstash, ResolveConflicts, CompareWithBranch,
         CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview, DatabaseTool, PluginsPage, ProfileSelected, OpenProfile, RunCoverage, ClearMarks,
-        AttachToProcess, RunToCursor, EditBreakpoint, MuteBreakpoints, EvaluateExpression, IndexActivity, PauseIndexing, CheckUpdates, ManageProjects, NextProject, LocalHistory, ToggleBookmark, Bookmarks, RecentLocations, PasteFromHistory, Scratch, Todos, PeekDefinition, WriteCommitMessage, EditWithAgent, ExplainWithAgent, ReviewWithAgent, FixRunWithAgent
+        AttachToProcess, RunToCursor, EditBreakpoint, MuteBreakpoints, EvaluateExpression, IndexActivity, PauseIndexing, CheckUpdates, ManageProjects, NextProject, PreviousProject, CloseProject, Worktrees, CheckAllFiles, LocalHistory, ToggleBookmark, Bookmarks, RecentLocations, PasteFromHistory, Scratch, Todos, PeekDefinition, WriteCommitMessage, EditWithAgent, ExplainWithAgent, ReviewWithAgent, FixRunWithAgent
     ]
 );
 
@@ -70,6 +70,7 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "Code", "Reformat Code", ReformatCode;
         "Code", "Optimize Imports", OptimizeImports;
         "Code", "Rename", Rename;
+        "Code", "Check Syntax of All Files", CheckAllFiles;
         "Code", "Complete Code", editor::Complete;
         "Code", "Quick Documentation", editor::QuickDoc;
         "Code", "Parameter Info", editor::ParameterInfo;
@@ -152,7 +153,10 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "View", "Pause or Continue Indexing", PauseIndexing;
         "View", "What Is Using Memory", Engines;
         "File", "Manage Projects", ManageProjects;
-        "File", "Next Project Window", NextProject;
+        "File", "Next Project", NextProject;
+        "File", "Previous Project", PreviousProject;
+        "File", "Close Project", CloseProject;
+        "File", "Open Worktree", Worktrees;
         "File", "Open Folder", OpenFolder;
         "File", "Open File", OpenFile;
         "File", "Scratch Files", Scratch;
@@ -298,8 +302,41 @@ pub fn bind(cx: &mut App) {
         }
     }
     cx.clear_key_bindings();
+    // The ones written the usual way come last, because the last one is what menus and tips show.
+    let typed: Vec<KeyBinding> = keys.iter().chain(&own).filter_map(|b| as_typed(b, cx)).collect();
+    cx.bind_keys(typed);
     cx.bind_keys(keys);
     cx.bind_keys(own);
+}
+
+/// What Shift makes of a sign on a US keyboard.
+fn with_shift(key: &str) -> Option<&'static str> {
+    const PLAIN: &str = "`1234567890-=[]\\;',./";
+    const SHIFTED: [&str; 21] = ["~", "!", "@", "#", "$", "%", "^", "&", "*", "(", ")", "_", "+", "{", "}", "|", ":", "\"", "<", ">", "?"];
+    (key.len() == 1).then(|| PLAIN.find(key)).flatten().map(|at| SHIFTED[at])
+}
+
+/// macOS reports Command+Shift+[ as Command+{, so a shortcut written with Shift and a sign would never match.
+pub fn typed_form(keys: &[Keystroke]) -> Option<Vec<Keystroke>> {
+    let mut changed = false;
+    let out = keys.iter().map(|k| match with_shift(&k.key).filter(|_| k.modifiers.shift) {
+        Some(sign) => {
+            changed = true;
+            Keystroke { key: sign.into(), key_char: None, modifiers: Modifiers { shift: false, ..k.modifiers } }
+        }
+        None => k.clone(),
+    });
+    let out = out.collect();
+    changed.then_some(out)
+}
+
+pub fn strokes(binding: &KeyBinding) -> Vec<Keystroke> {
+    binding.keystrokes().iter().map(|k| k.inner().clone()).collect()
+}
+
+fn as_typed(binding: &KeyBinding, cx: &App) -> Option<KeyBinding> {
+    let text = typed_form(&strokes(binding))?.iter().map(|k| k.unparse(system())).collect::<Vec<_>>().join(" ");
+    KeyBinding::load(&text, binding.action().boxed_clone(), binding.predicate(), false, None, cx).ok()
 }
 
 fn built_in() -> Vec<KeyBinding> {
@@ -394,6 +431,8 @@ fn built_in() -> Vec<KeyBinding> {
         // Workspace
         KeyBinding::new(cmd!("q"), Quit, None),
         KeyBinding::new(cmd!(","), Preferences, None),
+        // A tap of Shift alone reaches the keymap as the key "shift", so this can be changed like any other shortcut.
+        KeyBinding::new("shift shift", SearchEverywhere, None),
         KeyBinding::new(cmd!("shift-o"), GoToFile, None),
         KeyBinding::new(cmd!("o"), GoToType, None),
         KeyBinding::new(cmd!("alt-o"), GoToSymbol, None),
@@ -454,6 +493,9 @@ fn built_in() -> Vec<KeyBinding> {
         KeyBinding::new("shift-f11", Bookmarks, None),
         KeyBinding::new(cmd!("alt-p"), ManageProjects, None),
         KeyBinding::new(cmd!("alt-`"), NextProject, None),
+        KeyBinding::new(cmd!("alt-]"), NextProject, None),
+        KeyBinding::new(cmd!("alt-["), PreviousProject, None),
+        KeyBinding::new(cmd!("shift-w"), CloseProject, None),
         KeyBinding::new(cmd!("enter"), crate::projects::OpenInNewWindow, Some("Projects")),
         KeyBinding::new(cmd!("alt-f5"), AttachToProcess, None),
         KeyBinding::new(cmd!("shift-f8"), EditBreakpoint, code),

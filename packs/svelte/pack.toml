@@ -1,0 +1,16 @@
+id = "svelte"
+name = "Svelte"
+version = "0.1.0"
+grammar = "svelte"
+extensions = ["svelte"]
+filenames = []
+badge = "SV"
+color = "#E0603A"
+block_comment = ["<!--", "-->"]
+indent = 2
+
+[server]
+command = "svelteserver"
+args = ["--stdio"]
+package = "npm:svelte-language-server"
+roots = ["package.json"]

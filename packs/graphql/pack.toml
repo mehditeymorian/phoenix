@@ -1,0 +1,11 @@
+id = "graphql"
+name = "GraphQL"
+version = "0.1.0"
+grammar = "graphql"
+syntax = "brackets"
+extensions = ["graphql", "gql", "graphqls"]
+filenames = []
+badge = "GQ"
+color = "#D25AA5"
+line_comment = "#"
+indent = 2

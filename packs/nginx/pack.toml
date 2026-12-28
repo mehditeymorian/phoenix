@@ -1,0 +1,11 @@
+id = "nginx"
+name = "Nginx"
+version = "0.1.0"
+grammar = "nginx"
+syntax = "brackets"
+extensions = ["nginx"]
+filenames = ["nginx.conf"]
+badge = "NX"
+color = "#4F9E6A"
+line_comment = "#"
+indent = 4

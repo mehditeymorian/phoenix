@@ -1,0 +1,15 @@
+id = "deps"
+name = "Dependencies"
+description = "What the project builds on, what has a newer version, and what has known security holes. Asks the registries and osv.dev only when you press the button."
+like = "Package Checker"
+command = ["phoenix", "plugin", "deps"]
+events = ["saved"]
+
+[[commands]]
+id = "check"
+title = "Check Dependencies"
+
+[[panels]]
+id = "deps"
+title = "Dependencies"
+icon = "package"

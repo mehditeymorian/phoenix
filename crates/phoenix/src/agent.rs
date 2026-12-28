@@ -252,6 +252,7 @@ impl AgentPanel {
                     "refusal" => self.entries.push(Entry::Problem("The agent declined to continue.".into())),
                     other => self.entries.push(Entry::Problem(format!("The agent stopped early ({}).", other.replace('_', " ")))),
                 }
+                let _ = self.workspace.update(cx, |w, cx| if !w.shown { w.agent_needs_you(cx) });
                 self.find_changes(cx);
             }
             Event::Failed(message) => {

@@ -1,0 +1,10 @@
+id = "xml"
+name = "XML"
+version = "0.1.0"
+grammar = "xml"
+extensions = ["xml", "svg", "plist", "xsd", "xsl", "xslt", "wsdl", "csproj", "props", "targets", "resx", "storyboard", "xib", "rss", "atom"]
+filenames = ["pom.xml"]
+badge = "XM"
+color = "#C98B4B"
+block_comment = ["<!--", "-->"]
+indent = 2

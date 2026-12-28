@@ -53,6 +53,8 @@ pub enum BufferEvent {
     Saved,
     /// Colours, problems, change marks or structure changed.
     Refreshed,
+    /// The syntax was looked at again.
+    Checked,
 }
 
 pub struct Buffer {
@@ -72,6 +74,9 @@ pub struct Buffer {
     pack: Option<Arc<Loaded>>,
     tree: Option<Tree>,
     pub diagnostics: Vec<Diagnostic>,
+    /// What the grammar alone finds wrong. The project decides whether it is shown.
+    pub syntax: Vec<Diagnostic>,
+    checking: Task<()>,
     pub hints: Vec<(Position, String)>,
     head: Option<Arc<str>>,
     pub hunks: Vec<Hunk>,
@@ -119,6 +124,8 @@ impl Buffer {
             pack,
             tree: None,
             diagnostics: Vec::new(),
+            syntax: Vec::new(),
+            checking: Task::ready(()),
             hints: Vec::new(),
             head: None,
             hunks: Vec::new(),
@@ -137,6 +144,7 @@ impl Buffer {
             buffer.reparse(None);
         }
         buffer.analyse(Duration::ZERO, cx);
+        buffer.check_syntax(Duration::from_millis(30), cx);
         buffer
     }
 
@@ -346,6 +354,7 @@ impl Buffer {
             self.reparse(self.tree.clone());
         }
         self.analyse(Duration::from_millis(180), cx);
+        self.check_syntax(Duration::from_millis(550), cx);
         cx.emit(BufferEvent::Edited(summary));
         cx.notify();
     }
@@ -426,6 +435,11 @@ impl Buffer {
         }
     }
 
+    /// The language's keywords, for completion.
+    pub fn keywords(&self) -> &[String] {
+        self.pack.as_ref().map_or(&[], |p| p.keywords.get_or_init(|| phoenix_core::suggest::keywords(&p.language)))
+    }
+
     pub fn tree(&self) -> Option<&Tree> {
         self.tree.as_ref()
     }
@@ -489,6 +503,26 @@ impl Buffer {
         });
     }
 
+    /// Looks for syntax errors once typing pauses: half a word is not a mistake yet.
+    fn check_syntax(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let Some(pack) = self.pack.clone() else { return };
+        self.checking = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let Ok((text, tree, version, path)) = this.update(cx, |b, _| (b.snapshot(), b.tree.clone(), b.version, b.path.clone())) else { return };
+            let work = cx.background_executor().spawn(async move {
+                let tree = tree.or_else(|| syntax::parse(&pack, &text, None))?;
+                Some(phoenix_core::check::check(&pack, &tree, &text, path.as_deref()))
+            });
+            let Some(found) = work.await else { return };
+            let _ = this.update(cx, |b, cx| {
+                if b.version == version && b.syntax != found {
+                    b.syntax = found;
+                    cx.emit(BufferEvent::Checked);
+                }
+            });
+        });
+    }
+
     pub fn set_diagnostics(&mut self, items: Vec<Diagnostic>, cx: &mut Context<Self>) {
         if self.diagnostics != items {
             self.diagnostics = items;
@@ -512,6 +546,7 @@ impl Buffer {
         self.tree = None;
         self.reparse(None);
         self.analyse(Duration::ZERO, cx);
+        self.check_syntax(Duration::ZERO, cx);
         cx.notify();
     }
 

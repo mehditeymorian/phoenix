@@ -235,6 +235,32 @@ impl Repo {
         Ok(changes)
     }
 
+    /// Every working tree of the repository, as (folder, branch).
+    pub fn worktrees(&self) -> Result<Vec<(PathBuf, String)>> {
+        let output = self.text(&["worktree", "list", "--porcelain"])?;
+        Ok(output
+            .split("\n\n")
+            .filter_map(|entry| {
+                let field = |name: &str| entry.lines().find_map(|l| l.strip_prefix(name)).map(str::trim);
+                let path = PathBuf::from(field("worktree ")?);
+                let branch = field("branch ").map(|b| b.trim_start_matches("refs/heads/").to_string()).unwrap_or_else(|| field("HEAD ").unwrap_or_default().chars().take(8).collect());
+                Some((path.canonicalize().unwrap_or(path), branch))
+            })
+            .collect())
+    }
+
+    /// Puts a branch, new or existing, into a folder beside this one: `shop` and `fix/login` give `shop-fix-login`.
+    pub fn add_worktree(&self, branch: &str) -> Result<PathBuf> {
+        self.text(&["check-ref-format", "--branch", branch]).map_err(|_| anyhow::anyhow!("{branch} is not a name for a branch"))?;
+        let name = self.root.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let path = self.root.with_file_name(format!("{name}-{}", branch.replace('/', "-")));
+        anyhow::ensure!(!path.exists(), "{} already exists", path.display());
+        let target = path.to_string_lossy().to_string();
+        let known = self.text(&["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")]).is_ok();
+        if known { self.text(&["worktree", "add", "--", &target, branch])? } else { self.text(&["worktree", "add", "-b", branch, "--", &target])? };
+        Ok(path)
+    }
+
     pub fn branches(&self) -> Result<Vec<(String, bool)>> {
         let output = self.text(&["for-each-ref", "--sort=-committerdate", "--format=%(HEAD)%(refname:short)", "refs/heads", "refs/remotes"])?;
         Ok(output

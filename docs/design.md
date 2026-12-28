@@ -1,5 +1,7 @@
 # Design
 
+Phoenix is not meant to be the place where code is written all day. Agents do much of that now. It is the place to look: quickly, at any of several projects, with enough depth to judge what was done and to fix a line by hand.
+
 Decisions, and what they rest on. Researched in December 2026.
 
 ## GPUI for the interface
@@ -27,6 +29,25 @@ Pausing ends the run instead of holding it. Finished work is already saved, so c
 ## Language servers on demand
 
 gopls [keeps its own index on disk](https://go.dev/blog/gopls-scalability) since 0.12, so a second semantic index would be waste. What costs memory is having the server running at all. Therefore nothing starts one until something needs types.
+
+## Syntax without a server
+
+Every pack brings a grammar, and a grammar knows where it failed. Taken at its word it is wrong too often: grammars trail their languages, and C or templates cannot be parsed before something expands them. Measured on Kubernetes and fifteen other repositories, the plain approach reported 349 good files of Kubernetes. So:
+
+- JSON, YAML, TOML, XML and go.mod are checked by exact parsers.
+- For the rest the tree only suspects. If the language has a parser of its own (`gofmt -e`, `bash -n`), it is asked, and has the last word.
+- Grammars that cannot be trusted say nothing, or speak only of brackets that do not pair.
+- A line is reported once, and not at all while a language server that knows more is running.
+
+After that, 5 files of 27,598 were left, and 4 of them are broken on purpose or by mistake.
+
+## The rest of a line
+
+Code repeats itself. The grey text is the longest beginning of the current line that was written before, here or in the sixty nearest files of the same kind, followed for as long as three fifths of its past continuations agree. That is a search over at most two megabytes, so it takes no model and no index of its own, and it stays silent when the evidence is thin.
+
+## Several projects in a window
+
+A window holds rooms, and each is a complete workspace. Only the one in front is drawn. The others keep their index, terminals and agents, but may not take the keyboard or open anything: they raise a dot. A project restored from last time is only a name until it is clicked.
 
 ## Installing servers and debuggers
 

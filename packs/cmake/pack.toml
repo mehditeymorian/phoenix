@@ -1,0 +1,10 @@
+id = "cmake"
+name = "CMake"
+version = "0.1.0"
+grammar = "cmake"
+extensions = ["cmake"]
+filenames = ["CMakeLists.txt"]
+badge = "CM"
+color = "#5B8DB8"
+line_comment = "#"
+indent = 2

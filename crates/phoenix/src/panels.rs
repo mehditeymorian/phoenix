@@ -536,9 +536,19 @@ impl Render for ProblemsPanel {
                 rows.extend(shown.into_iter().map(|d| Entry::Problem(path.clone(), d)));
             }
         }
-        let header = panel_header("Problems", cx);
+        let project = self.project.read(cx);
+        let (checking, checked) = (project.checking, project.checked);
+        let header = panel_header("Problems", cx).when(project.index.is_some(), |d| {
+            let note = if checking { "Checking…".to_string() } else { checked.map_or(String::new(), |n| format!("{} files checked", phoenix_core::usage::thousands(n))) };
+            d.child(div().flex_1())
+                .child(div().text_size(px(12.)).text_color(Theme::of(cx).faint).child(note))
+                .child(icon_button("check-all", "check", "Check the syntax of every file", cx).on_click(cx.listener(|this, _, _, cx| this.project.update(cx, |p, cx| p.check_everything(cx).detach()))))
+        });
         if rows.is_empty() {
-            let text = if self.project.read(cx).engines.is_empty() { "No problems known. Language servers start with your first edit." } else { "No problems found." };
+            let text = match checked {
+                Some(_) if !checking => "No syntax errors in this project.",
+                _ => "No problems in the files that are open or changed. The button above checks all others too.",
+            };
             return div().size_full().flex().flex_col().child(header).child(empty(text, cx));
         }
         let list = uniform_list(

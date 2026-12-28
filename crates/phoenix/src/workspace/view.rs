@@ -25,6 +25,8 @@ struct GridDrag {
 }
 #[derive(Clone, Copy)]
 struct ToolDrag(Tool);
+#[derive(Clone, Copy)]
+struct RoomDrag(usize);
 #[derive(Clone)]
 struct TabDrag {
     from: (usize, usize),
@@ -249,7 +251,6 @@ impl Workspace {
     fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::of(cx).clone();
         let project = self.project.read(cx);
-        let name = project.root.as_ref().and_then(|r| r.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Quick look".into());
         let quiet = project.root.is_none();
         let git = project.git.clone();
         let has_repo = project.repo.is_some();
@@ -260,7 +261,6 @@ impl Workspace {
         let widget = |id: &'static str| {
             div().id(id).h(px(28.)).px(px(8.)).flex().flex_none().items_center().gap(px(6.)).rounded(px(7.)).cursor_pointer().text_size(px(13.)).hover(|s| s.bg(theme.hover))
         };
-        let initials: String = name.chars().filter(|c| c.is_alphanumeric()).take(1).collect::<String>().to_uppercase();
         let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { 78. } else { 10. };
         div()
             .id("title")
@@ -274,16 +274,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
                 if event.click_count == 2 { window.titlebar_double_click() } else { window.start_window_move() }
             })
-            .child(
-                widget("project")
-                    .child(div().size(px(20.)).flex().items_center().justify_center().rounded(px(5.)).bg(theme.accent).text_color(theme.on_accent).text_size(px(11.)).font_weight(FontWeight::BOLD).child(initials))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(small_icon("down", theme.muted).size(px(11.)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.show_projects(window, cx);
-                    })),
-            )
+            .children(self.project_tabs(quiet, cx))
             .when(has_repo, |d| {
                 let sync = [(git.ahead, "push"), (git.behind, "pull")].into_iter().filter(|(n, _)| *n > 0);
                 d.child(
@@ -319,6 +310,104 @@ impl Workspace {
                     .child(icon_button("search", "search", "Search Everywhere (Shift twice)", cx).on_click(cx.listener(|this, _, window, cx| this.search_everywhere(0, window, cx))))
                     .child(icon_button("settings", "settings", "Settings", cx).on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Appearance, window, cx)))),
             )
+    }
+
+    /// The projects of this window. One alone looks like a title; more are tabs.
+    fn project_tabs(&self, quiet: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = Theme::of(cx).clone();
+        struct Shown {
+            name: String,
+            parent: String,
+            path: String,
+            front: bool,
+            calls: bool,
+        }
+        let shown: Vec<Shown> = match self.shell.as_ref().and_then(|s| s.upgrade()) {
+            Some(shell) => {
+                let shell = shell.read(cx);
+                (0..shell.rooms.len())
+                    .map(|i| {
+                        let (name, parent) = shell.name(i);
+                        let front = i == shell.active;
+                        let calls = !front && shell.rooms[i].workspace.as_ref().is_some_and(|w| w.read(cx).calls);
+                        let path = shell.rooms[i].root.as_ref().map(|r| crate::projects::short_path(r)).unwrap_or_default();
+                        Shown { name, parent, path, front, calls }
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        let many = shown.len() > 1;
+        let tabs = shown.into_iter().enumerate().map(|(i, tab)| {
+            let (front, label, tip) = (tab.front, SharedString::from(tab.name.clone()), tab.path);
+            div()
+                .id(("room", i))
+                .h(px(28.))
+                .pl(px(6.))
+                .pr(px(8.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(7.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .when(front && many, |d| d.bg(theme.selected))
+                .when(!front, |d| d.text_color(theme.muted))
+                .when(!(front && many), |d| d.hover(|s| s.bg(theme.hover)))
+                .child(project_badge(&tab.name, 18., cx).when(!front, |d| d.opacity(0.75)))
+                .child(div().max_w(px(170.)).truncate().when(front, |d| d.font_weight(FontWeight::SEMIBOLD)).child(tab.name))
+                .when(!tab.parent.is_empty(), |d| d.child(div().max_w(px(90.)).truncate().text_size(px(11.5)).text_color(theme.faint).child(tab.parent)))
+                .when(tab.calls, |d| d.child(div().size(px(7.)).rounded_full().bg(theme.accent)))
+                .when(front, |d| d.child(small_icon("down", theme.muted).size(px(11.))))
+                .when(!tip.is_empty(), |d| d.tooltip(move |_, cx| tooltip(tip.clone().into(), cx)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.with_shell(window, cx, move |s, window, cx| s.close(i, window, cx))))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| this.project_menu(i, event.position, window, cx)))
+                .on_drag(RoomDrag(i), move |_, _, _, cx| {
+                    let label = label.clone();
+                    cx.new(|_| Chip(label))
+                })
+                .drag_over::<RoomDrag>(|s, _, _, _| s.opacity(0.6))
+                .on_drop(cx.listener(move |this, drag: &RoomDrag, window, cx| {
+                    let from = drag.0;
+                    this.with_shell(window, cx, move |s, _, cx| s.move_room(from, i, cx))
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| if front { this.show_projects(window, cx) } else { this.with_shell(window, cx, move |s, window, cx| s.show(i, Vec::new(), window, cx)) }))
+                .into_any_element()
+        });
+        let tabs: Vec<AnyElement> = tabs.collect();
+        let row = div().id("rooms").min_w(px(0.)).flex_shrink(1.).flex().items_center().gap(px(2.)).overflow_x_scroll().children(tabs).into_any_element();
+        let mut out = vec![row];
+        if !quiet {
+            out.push(icon_button("open-project", "plus", "Open another project", cx).size(px(24.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, window, cx| this.show_projects(window, cx))).into_any_element());
+        }
+        if many {
+            out.push(div().w(px(1.)).h(px(16.)).mx(px(3.)).flex_none().bg(theme.border).into_any_element());
+        }
+        out
+    }
+
+    fn project_menu(&mut self, at: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shell) = self.shell.as_ref().and_then(|s| s.upgrade()) else { return };
+        let (count, root) = { let s = shell.read(cx); (s.rooms.len(), s.rooms.get(at).and_then(|r| r.root.clone())) };
+        let mut items = vec![MenuItem::new("Close project", move |w, window, cx| w.with_shell(window, cx, move |s, window, cx| s.close(at, window, cx)))];
+        if count > 1 {
+            items.push(MenuItem::new("Close other projects", move |w, window, cx| w.with_shell(window, cx, move |s, window, cx| {
+                s.show(at, Vec::new(), window, cx);
+                (0..s.rooms.len()).rev().filter(|i| *i != at).collect::<Vec<_>>().into_iter().for_each(|i| s.close(i, window, cx));
+            })));
+            if root.is_some() {
+                items.push(MenuItem::new("Move to a window of its own", move |w, window, cx| w.with_shell(window, cx, move |s, window, cx| s.detach(at, window, cx))));
+            }
+        }
+        if let Some(root) = root {
+            items.push(MenuItem::separator());
+            let full = root.to_string_lossy().to_string();
+            items.push(MenuItem::new("Copy path", move |_, _, cx| cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(full.clone()))));
+            items.push(MenuItem::new(if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in file manager" }, move |_, _, cx| cx.reveal_path(&root)));
+        }
+        self.show_menu(position, items, window, cx);
     }
 
     fn tab_bar(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -996,23 +1085,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Two quick taps of Shift, with nothing else pressed between them.
-    fn modifiers(&mut self, event: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let m = event.modifiers;
-        let only_shift = m.shift && !m.control && !m.alt && !m.platform && !m.function;
-        if only_shift {
-            self.shift_down = Some(Instant::now());
-        } else if !m.modified() && self.shift_down.take().is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
-            if self.shift_tap.take().is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
-                self.search_everywhere(0, window, cx);
-            } else {
-                self.shift_tap = Some(Instant::now());
-            }
-        } else {
-            (self.shift_down, self.shift_tap) = (None, None);
-        }
-    }
-
     fn wire(&self, root: Div, cx: &mut Context<Self>) -> Div {
         macro_rules! on {
             ($root:expr, $($action:ty => |$this:ident, $window:ident, $cx:ident| $body:expr;)*) => {
@@ -1045,7 +1117,7 @@ impl Workspace {
             FindPrevious => |t, _w, cx| if let Some(f) = t.panes[t.pane].find.clone() { f.update(cx, |f, cx| f.step(false, cx)) };
             Save => |t, _w, cx| t.save_everything(cx);
             SaveAll => |t, _w, cx| t.save_everything(cx);
-            CloseTab => |t, w, cx| if t.panes[t.pane].tabs.is_empty() { w.remove_window() } else { let (p, a) = (t.pane, t.panes[t.pane].active); t.close_tab(p, a, w, cx) };
+            CloseTab => |t, w, cx| if t.panes[t.pane].tabs.is_empty() { t.with_shell(w, cx, |s, w, cx| s.close(s.active, w, cx)) } else { let (p, a) = (t.pane, t.panes[t.pane].active); t.close_tab(p, a, w, cx) };
             ReopenTab => |t, w, cx| if let Some(path) = t.closed.pop() { t.open_path(&path, None, false, w, cx) };
             NextEditorTab => |t, w, cx| { let p = &t.panes[t.pane]; if !p.tabs.is_empty() { let at = (p.active + 1) % p.tabs.len(); t.select_tab(t.pane, at, w, cx) } };
             PreviousEditorTab => |t, w, cx| { let p = &t.panes[t.pane]; if !p.tabs.is_empty() { let at = (p.active + p.tabs.len() - 1) % p.tabs.len(); t.select_tab(t.pane, at, w, cx) } };
@@ -1114,7 +1186,7 @@ impl Workspace {
             BiggerText => |t, _w, cx| t.resize_text(1., cx);
             SmallerText => |t, _w, cx| t.resize_text(-1., cx);
             AskAgent => |t, w, cx| t.ask_agent(None, w, cx);
-            About => |t, w, cx| t.confirm(concat!("Phoenix ", env!("CARGO_PKG_VERSION")), "A native, light IDE for any language. Open source under the Apache License 2.0.", "OK", w, cx, |_, _, _| {});
+            About => |t, w, cx| t.confirm(concat!("Phoenix ", env!("CARGO_PKG_VERSION")), "A fast native window into your projects. Open source under the Apache License 2.0.", "OK", w, cx, |_, _, _| {});
             Preferences => |t, w, cx| t.open_settings(Page::Appearance, w, cx);
             TogglePreview => |t, _w, cx| {
                 let now = t.active_editor().and_then(|e| t.previews.get(&e.entity_id()).map(|p| p.read(cx).shown)).unwrap_or(Shown::Source);
@@ -1136,7 +1208,11 @@ impl Workspace {
             Todos => |t, _w, cx| t.show_todos(cx);
             PeekDefinition => |t, _w, cx| t.peek_definition(cx);
             ManageProjects => |t, w, cx| t.show_projects(w, cx);
-            NextProject => |t, w, cx| t.next_project(w, cx);
+            NextProject => |t, w, cx| t.next_project(true, w, cx);
+            PreviousProject => |t, w, cx| t.next_project(false, w, cx);
+            CloseProject => |t, w, cx| t.with_shell(w, cx, |s, w, cx| s.close(s.active, w, cx));
+            Worktrees => |t, w, cx| t.worktrees(w, cx);
+            CheckAllFiles => |t, _w, cx| { t.show_tool(Tool::Problems, cx); t.project.update(cx, |p, cx| p.check_everything(cx).detach()) };
             CheckUpdates => |t, w, cx| t.check_updates(w, cx);
             IndexActivity => |t, w, cx| { let s = w.viewport_size(); t.index_menu(point(s.width - px(460.), s.height - px(30.)), w, cx) };
             PauseIndexing => |t, _w, cx| t.project.update(cx, |p, cx| p.pause_indexing(cx));
@@ -1246,13 +1322,10 @@ impl Render for Workspace {
             .font(Font { features: FontFeatures::disable_ligatures(), ..font(crate::assets::UI_FONT) })
             .text_size(px(13.))
             .line_height(px(18.))
-            .on_modifiers_changed(cx.listener(Self::modifiers))
-            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, _| (this.shift_down, this.shift_tap) = (None, None)))
-            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| (this.shift_down, this.shift_tap) = (None, None)))
             .on_drag_move(cx.listener(Self::drag))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 for path in paths.paths() {
-                    if path.is_dir() { crate::open_window(Some(path.clone()), Vec::new(), cx) } else { this.open_path(path, None, false, window, cx) }
+                    if path.is_dir() { let path = path.clone(); cx.defer(move |cx| crate::shell::go_to(path, false, Vec::new(), cx)) } else { this.open_path(path, None, false, window, cx) }
                 }
             }));
         let title = self.title_bar(window, cx).into_any_element();

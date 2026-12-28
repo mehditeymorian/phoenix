@@ -1,0 +1,16 @@
+id = "dart"
+name = "Dart"
+version = "0.1.0"
+grammar = "dart"
+extensions = ["dart"]
+filenames = []
+badge = "DT"
+color = "#3E9FC8"
+line_comment = "//"
+block_comment = ["/*", "*/"]
+indent = 2
+
+[server]
+command = "dart"
+args = ["language-server"]
+roots = ["pubspec.yaml"]

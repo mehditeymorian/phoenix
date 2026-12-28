@@ -1,6 +1,6 @@
 [package]
 name = "phoenix"
-description = "A native, light IDE for any language"
+description = "A fast native window into your projects"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,11 +1,19 @@
 # Plugins
 
-## The ten that come with Phoenix
+## The eighteen that come with Phoenix
 
 They are off until you add them under Settings > Plugins, and they are offered when you open a file they are for. Nothing is downloaded. Each is Phoenix's own work, made for the same need as a well-known JetBrains plugin.
 
 | Plugin | Does the work of | What it costs there |
 |---|---|---|
+| Review Changes | nothing quite like it | |
+| Agent Sessions | the plugins of Claude Code and Codex | free |
+| GitHub | GitHub | free |
+| Project Overview | Statistic | free |
+| Endpoints | Endpoints | needs a paid IDE |
+| Dependencies | Package Checker | free |
+| Secret Scan | GitGuardian | free |
+| Project Linters | SonarQube for IDE | free |
 | HTTP Client | HTTP Client | needs a paid IDE |
 | Vim Keys | IdeaVim | free |
 | Docker | Docker | free |
@@ -18,6 +26,12 @@ They are off until you add them under Settings > Plugins, and they are offered w
 | Log Colours | ANSI Highlighter Premium | paid |
 
 Most are programs like yours: `phoenix plugin http` speaks the protocol below. Their source is in [`crates/phoenix-plugins`](../crates/phoenix-plugins), a good start for a plugin in Rust. Vim Keys, Rainbow Brackets, Log Colours and Git Line Notes only switch on abilities of the editor, because they act on every key or every drawn line.
+
+**Review Changes** compares the project with the last time you looked, not with the last commit, so nothing an agent committed goes by unseen. It keeps that memory in Phoenix's cache, with Git objects and an index of its own: your repository, index and stashes are never touched.
+
+**Agent Sessions** reads the files Claude Code, Codex and Gemini CLI keep in your home folder. Those formats are internal to each program and change, so what is not understood is left out.
+
+**Dependencies** sends the names and versions of packages to the registries and to osv.dev, and only when you press the button. **GitHub** uses your own `gh` and changes nothing there. **Project Linters** runs configuration that belongs to the project, so it starts only when you ask.
 
 Vim Keys reads mappings from `vimrc` in the settings folder, else `~/.ideavimrc`, else `~/.vimrc`. `:action Find Usages<CR>` runs any command by the name Find Action shows. Not there yet: block selection (Ctrl+V) and `:g` with anything but `d` and `s`.
 
@@ -39,7 +53,7 @@ version = "1.0.0"
 description = "Sort and tidy lines."
 api = 1                      # the protocol version it was written for
 command = ["python3", "main.py"]
-events = ["opened", "changed", "saved"]
+events = ["opened", "changed", "saved", "files"]
 files = ["*.http"]           # its own files: opening one starts it
 completes = true             # asked for completion in its own files,
 completes_after = ["env"]    # and in others after one of these
@@ -100,7 +114,7 @@ Phoenix sends these, without expecting an answer:
 | `command` | `id`, `context`: `path`, `language`, `line`, `column`, `selection`, and for every caret `selections` and `words` |
 | `panel/open`, `panel/close` | `id`. Answer the first with `panel/show` |
 | `panel/action` | `panel`, `action`, `value` |
-| `event` | `name`, `path` |
+| `event` | `name`, `path`. `files` has no path: something changed on disk or in Git. Only plugins that already run hear it |
 | `stop` | |
 
 It asks this with an `id`, and waits 1.5 seconds for a `result`:
@@ -115,7 +129,7 @@ You can send these without an `id`:
 |---|---|
 | `message` | `text`, `error` |
 | `status` | `text` for the status bar, empty to clear |
-| `problems` | `path`, `items`: `line`, `message`, `severity` (`error`, `warning`, `info`) |
+| `problems` | `path`, `items`: `line`, `message`, `severity` (`error`, `warning`, `info`), and `from`, `to` for a part of the line |
 | `panel/show` | `id`, `tree` |
 | `panel/reveal` | `id` |
 | `decorate` | `path`, `items`: a `line` with `from`, `to`, `style`, or with `note`, or with `run`, `title`. Styles are the names theme files use |
@@ -131,6 +145,8 @@ And ask these with an `id`, to get a `result` or an `error`:
 | `editor/insert` | `texts`, one for each caret | true |
 | `editor/scratch` | `extension`, `text` | true. Opens a new scratch file |
 | `editor/open` | `path`, `line` | true |
+| `editor/diff` | `title`, `path`, `old`, `new`; without `new` the file itself, which stays editable | true |
+| `browser/open` | `url`, https only | true |
 | `clipboard/read`, `clipboard/write` | `text` | the text, or true |
 | `ask/pick` | `title`, `items`: `label`, `detail` | the index, or null |
 | `ask/input` | `title`, `value` | the text, or null |
@@ -139,6 +155,8 @@ And ask these with an `id`, to get a `result` or an `error`:
 | `project/search` | `pattern`, `regex`, `limit` | `path`, `line`, `text` |
 | `project/symbols` | `query`, `limit` | `name`, `path`, `line` |
 | `project/run` | `command` | true. Runs in the Run window |
+
+While another project is in front, requests that open or ask something get an error, and the tab shows a dot.
 
 Lines and columns count from 1. Paths are relative to the project unless absolute.
 

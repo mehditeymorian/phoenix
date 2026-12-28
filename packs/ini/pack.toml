@@ -1,0 +1,11 @@
+id = "ini"
+name = "INI"
+version = "0.1.0"
+grammar = "ini"
+syntax = "off"
+extensions = ["ini", "cfg", "conf", "editorconfig", "desktop", "service"]
+filenames = [".editorconfig", ".gitconfig", ".npmrc"]
+badge = "IN"
+color = "#8A8F98"
+line_comment = "#"
+indent = 4

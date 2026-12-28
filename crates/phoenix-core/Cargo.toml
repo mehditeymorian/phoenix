@@ -24,4 +24,5 @@ memchr = "2"
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 imara-diff = "0.2"
 libc = "0.2"
+yaml-rust2 = { version = "0.10", default-features = false }
 flate2 = { version = "1.2.0", default-features = false, features = ["rust_backend"] }

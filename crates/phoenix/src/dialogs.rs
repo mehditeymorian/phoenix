@@ -969,7 +969,7 @@ impl SettingsView {
                             Ok(folder) => {
                                 let main = folder.join("main.py");
                                 this.change_plugins(move || plugin::add(&folder).map(|m| format!("{} is in {}. Change it, then press Reload.", m.name, folder.display())), cx);
-                                crate::open_window(main.parent().map(Into::into), Vec::new(), cx);
+                                if let Some(folder) = main.parent().map(PathBuf::from) { cx.defer(move |cx| crate::shell::go_to(folder, false, Vec::new(), cx)) }
                             }
                             Err(error) => this.note = Some(format!("{error:#}")),
                         }
@@ -1176,9 +1176,18 @@ impl SettingsView {
     /// Listens for the next keys and gives them to a command. Escape changes nothing, Backspace takes the shortcut away.
     fn record(&mut self, name: &'static str, cx: &mut Context<Self>) {
         let weak = cx.entity().downgrade();
+        let tapped = std::cell::RefCell::new(None::<(String, std::time::Instant)>);
         let subscription = cx.intercept_keystrokes(move |event, _, cx| {
             cx.stop_propagation();
-            let keys = event.keystroke.unparse(keymap::system());
+            let mut keys = event.keystroke.unparse(keymap::system());
+            if event.keystroke.is_modifier_key() {
+                // Shift, Control and the like count when tapped twice.
+                let before = tapped.replace(Some((keys.clone(), std::time::Instant::now())));
+                if !before.is_some_and(|(key, at)| key == keys && at.elapsed().as_millis() < 700) {
+                    return;
+                }
+                keys = format!("{keys} {keys}");
+            }
             let _ = weak.update(cx, |this, cx| {
                 this.recording = None;
                 match keys.as_str() {
@@ -1292,6 +1301,7 @@ impl Render for SettingsView {
                 "Appearance",
                 div()
                     .child(self.setting("Light or dark", "", self.choice("theme", &[("system", "System"), ("light", "Light"), ("dark", "Dark")], &settings.theme, cx, |s, v| s.theme = v), cx))
+                    .child(self.setting("Open projects in", "", self.choice("projects", &[("tabs", "Tabs"), ("windows", "Windows")], &settings.projects_in, cx, |s, v| s.projects_in = v), cx))
                     .child(self.setting("Editor font size", "", self.stepper("font", format!("{} px", settings.font_size), cx, |s, d| s.font_size = (s.font_size + d).clamp(9., 28.)), cx))
                     .child(self.setting("Line spacing", "", self.stepper("line", format!("{:.1}", settings.line_height), cx, |s, d| s.line_height = ((s.line_height * 10. + d).round() / 10.).clamp(1.2, 2.2)), cx)),
             ),
@@ -1328,6 +1338,18 @@ impl Render for SettingsView {
                         "Look for updates",
                         "Asks GitHub once a day. Nothing is downloaded until you say so.",
                         self.choice("updates", &[("on", "On"), ("off", "Off")], if settings.check_updates { "on" } else { "off" }, cx, |s, v| s.check_updates = v == "on"),
+                        cx,
+                    ))
+                    .child(self.setting(
+                        "Complete while typing",
+                        "Shows words of the file and names of the project at once, and what the language server knows as soon as it answers.",
+                        self.choice("typing", &[("on", "On"), ("off", "Off")], if settings.complete_while_typing { "on" } else { "off" }, cx, |s, v| s.complete_while_typing = v == "on"),
+                        cx,
+                    ))
+                    .child(self.setting(
+                        "Suggest the rest of a line",
+                        "In grey, from how such lines go on elsewhere in the project. Tab takes it, Alt+Right one word of it. No model, and nothing leaves this computer.",
+                        self.choice("ghost", &[("on", "On"), ("off", "Off")], if settings.inline_suggestions { "on" } else { "off" }, cx, |s, v| s.inline_suggestions = v == "on"),
                         cx,
                     ))
                     .child(self.setting(
@@ -1391,7 +1413,10 @@ pub fn shortcuts(action: &dyn Action, cx: &App) -> Vec<String> {
     let os = keymap::system();
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
-    let mut out: Vec<String> = keymap.bindings_for_action(action).map(|b| b.keystrokes().iter().map(|k| k.display(os).to_string()).collect::<Vec<_>>().join(" ")).collect();
+    let all: Vec<&KeyBinding> = keymap.bindings_for_action(action).collect();
+    // The same keys as macOS reports them are not a second shortcut.
+    let twins: Vec<Vec<Keystroke>> = all.iter().filter_map(|b| keymap::typed_form(&keymap::strokes(b))).collect();
+    let mut out: Vec<String> = all.into_iter().filter(|b| { let own = keymap::strokes(b); !twins.iter().any(|t| t.len() == own.len() && t.iter().zip(&own).all(|(a, b)| a.key == b.key && a.modifiers == b.modifiers)) }).map(|b| b.keystrokes().iter().map(|k| k.display(os).to_string()).collect::<Vec<_>>().join(" ")).collect();
     out.reverse();
     out.dedup();
     out
