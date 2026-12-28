@@ -27,11 +27,16 @@ pub struct Status {
     pub ahead: u32,
     pub behind: u32,
     pub changes: Vec<Change>,
+    /// A merge, rebase, cherry-pick or revert waiting to be finished.
+    pub operation: Option<crate::vcs::Operation>,
+    /// Files that collided, including the ones already resolved in this operation.
+    pub conflicts: Vec<crate::vcs::Conflict>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Commit {
     pub hash: String,
+    pub parents: Vec<String>,
     pub author: String,
     pub when: String,
     pub subject: String,
@@ -56,34 +61,48 @@ pub struct Hunk {
 #[derive(Clone)]
 pub struct Repo {
     pub root: PathBuf,
+    /// The git folder, which for a worktree is not `.git`.
+    pub dir: PathBuf,
 }
 
 impl Repo {
     pub fn find(path: &Path) -> Option<Self> {
-        let output = Command::new("git").arg("-C").arg(path).args(["rev-parse", "--show-toplevel"]).output().ok()?;
+        let output = Command::new("git").arg("-C").arg(path).args(["rev-parse", "--show-toplevel", "--absolute-git-dir"]).output().ok()?;
         let text = String::from_utf8(output.stdout).ok()?;
-        (output.status.success() && !text.trim().is_empty()).then(|| Self { root: PathBuf::from(text.trim()) })
+        let mut lines = text.lines().map(PathBuf::from);
+        output.status.success().then(|| Some(Self { root: lines.next()?, dir: lines.next()? }))?
     }
 
-    fn run(&self, args: &[&str]) -> Result<Vec<u8>> {
-        let output = Command::new("git")
+    pub(crate) fn command(&self) -> Command {
+        let mut command = Command::new("git");
+        command
             .arg("-C")
             .arg(&self.root)
             .args(["-c", "core.quotepath=false"])
-            .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("PATH", crate::paths::child_path())
-            .output()
-            .context("git is not installed")?;
+            .env("GIT_EDITOR", "true")
+            .env("PATH", crate::paths::child_path());
+        command
+    }
+
+    pub(crate) fn run(&self, args: &[&str]) -> Result<Vec<u8>> {
+        Self::finish(self.command().args(args))
+    }
+
+    pub(crate) fn finish(command: &mut Command) -> Result<Vec<u8>> {
+        let output = command.output().context("git is not installed")?;
         if !output.status.success() {
-            let message = String::from_utf8_lossy(&output.stderr);
+            let mut message = String::from_utf8_lossy(&output.stderr).into_owned();
+            if message.trim().is_empty() {
+                message = String::from_utf8_lossy(&output.stdout).into_owned();
+            }
             bail!("{}", message.trim().trim_start_matches("fatal: ").trim_start_matches("error: "));
         }
         Ok(output.stdout)
     }
 
-    fn text(&self, args: &[&str]) -> Result<String> {
+    pub(crate) fn text(&self, args: &[&str]) -> Result<String> {
         Ok(String::from_utf8_lossy(&self.run(args)?).into_owned())
     }
 
@@ -117,7 +136,10 @@ impl Repo {
                         fields.next();
                     }
                     let kind = match (tag, code) {
-                        ("u", _) => ChangeKind::Conflicted,
+                        ("u", code) => {
+                            status.conflicts.push(crate::vcs::Conflict { path: path.clone(), code: code.to_string(), resolved: false });
+                            ChangeKind::Conflicted
+                        }
                         ("2", _) => ChangeKind::Renamed,
                         (_, code) if code.contains('D') => ChangeKind::Deleted,
                         (_, code) if code.starts_with('A') => ChangeKind::Added,
@@ -132,10 +154,11 @@ impl Repo {
             }
         }
         status.changes.sort_by(|a, b| a.path.cmp(&b.path));
+        self.read_operation(&mut status);
         Ok(status)
     }
 
-    fn relative(&self, path: &Path) -> Option<String> {
+    pub(crate) fn relative(&self, path: &Path) -> Option<String> {
         Some(path.strip_prefix(&self.root).ok()?.to_str()?.to_string())
     }
 
@@ -197,22 +220,6 @@ impl Repo {
         Ok(self.text(&["diff", "--name-only", "-z", revision])?.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
     }
 
-    pub fn log(&self, limit: usize, path: Option<&str>) -> Result<Vec<Commit>> {
-        let limit = format!("-n{limit}");
-        let mut args = vec!["log", &limit, "--date=format:%d %b %Y %H:%M", "--pretty=format:%H%x1f%an%x1f%ad%x1f%s%x1f%D%x1e"];
-        if let Some(path) = path {
-            args.extend(["--follow", "--", path]);
-        }
-        let output = self.text(&args)?;
-        Ok(output
-            .split('\x1e')
-            .filter_map(|record| {
-                let mut fields = record.trim_start().split('\x1f').map(str::to_string);
-                Some(Commit { hash: fields.next().filter(|h| !h.is_empty())?, author: fields.next()?, when: fields.next()?, subject: fields.next()?, refs: fields.next()? })
-            })
-            .collect())
-    }
-
     pub fn commit_changes(&self, hash: &str) -> Result<Vec<Change>> {
         let output = self.text(&["show", "--first-parent", "--name-status", "--no-renames", "--format=", "-z", hash])?;
         let mut fields = output.split('\0').filter(|f| !f.is_empty());
@@ -247,10 +254,6 @@ impl Repo {
         self.run(&["switch", "-c", name]).map(|_| ())
     }
 
-    pub fn pull(&self) -> Result<()> {
-        self.run(&["pull", "--ff-only"]).map(|_| ())
-    }
-
     pub fn push(&self) -> Result<()> {
         if self.status()?.upstream.is_none() {
             return self.run(&["push", "-u", "origin", "HEAD"]).map(|_| ());
@@ -280,7 +283,7 @@ impl Repo {
     }
 }
 
-fn ago(seconds: u64) -> String {
+pub(crate) fn ago(seconds: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let days = now.saturating_sub(seconds) / 86400;
     let plural = |n: u64, unit: &str| if n == 1 { format!("1 {unit} ago") } else { format!("{n} {unit}s ago") };
@@ -300,6 +303,28 @@ pub fn diff(old: &str, new: &str) -> Vec<Hunk> {
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);
     diff.hunks().map(|h| Hunk { old: h.before, new: h.after }).collect()
+}
+
+/// Like `diff`, treating lines that differ only in spacing as equal.
+pub fn diff_words_only(old: &str, new: &str) -> Vec<Hunk> {
+    use imara_diff::{Algorithm, Diff, InternedInput};
+    let squeeze = |text: &str| text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();
+    let (a, b) = (squeeze(old), squeeze(new));
+    let mut input = InternedInput::default();
+    input.update_before(a.iter().map(String::as_str));
+    input.update_after(b.iter().map(String::as_str));
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_no_heuristic(&input);
+    diff.hunks().map(|h| Hunk { old: h.before, new: h.after }).collect()
+}
+
+/// Names a change by its content, so a choice about it survives edits elsewhere in the file.
+pub fn hunk_key(hunk: &Hunk, old: &str, new: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    let part = |text: &str, r: &Range<u32>| text.lines().skip(r.start as usize).take(r.len()).collect::<Vec<_>>().join("\n");
+    (part(old, &hunk.old), part(new, &hunk.new), hunk.old.start).hash(&mut hasher);
+    hasher.finish()
 }
 
 #[cfg(test)]

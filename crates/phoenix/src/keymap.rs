@@ -1,5 +1,5 @@
 //! Commands, their shortcuts and the menu bar. Shortcuts follow the IntelliJ macOS keymap.
-use crate::{agent, editor, picker, terminal};
+use crate::{agent, editor, merge_view, picker, terminal};
 use gpui::*;
 
 actions!(
@@ -11,7 +11,8 @@ actions!(
         PreviousEditorTab, GoBack, GoForward, GoToLine, FindInFile, ReplaceInFile, FindNext, FindPrevious, CommitChanges, Push, Pull, Branches,
         ShowDiff, Annotate, FileHistory, ProjectTool, CommitTool, StructureTool, FindTool, RunTool, DebugTool, ProblemsTool, GitTool, TerminalTool,
         AgentTool, ToggleBreakpoint, Resume, StepOver, StepInto, StepOut, SplitRight, ToggleTheme, AskAgent, HideTools, LanguagePacks, Engines,
-        BiggerText, SmallerText, NewTerminal, SelectInProject
+        BiggerText, SmallerText, NewTerminal, SelectInProject, Fetch, MergeBranch, RebaseBranch, Stash, Unstash, ResolveConflicts, CompareWithBranch,
+        CompareWithRevision, CompareWithClipboard, CompareWithFile
     ]
 );
 
@@ -79,7 +80,17 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "Git", "Push", Push;
         "Git", "Update Project", Pull;
         "Git", "Branches", Branches;
+        "Git", "Fetch", Fetch;
+        "Git", "Merge", MergeBranch;
+        "Git", "Rebase", RebaseBranch;
+        "Git", "Resolve Conflicts", ResolveConflicts;
+        "Git", "Stash Changes", Stash;
+        "Git", "Unstash Changes", Unstash;
         "Git", "Show Diff", ShowDiff;
+        "Git", "Compare with Branch", CompareWithBranch;
+        "Git", "Compare with Revision", CompareWithRevision;
+        "Git", "Compare with Clipboard", CompareWithClipboard;
+        "Git", "Compare with File", CompareWithFile;
         "Git", "Annotate with Git Blame", Annotate;
         "Git", "Show File History", FileHistory;
         "Agent", "Ask Agent About Selection", AskAgent;
@@ -178,6 +189,12 @@ pub fn bind(cx: &mut App) {
         // Agent
         KeyBinding::new("enter", agent::Send, Some("Composer > Editor")),
         KeyBinding::new("shift-enter", agent::NewLine, Some("Composer > Editor")),
+        // Comparing and merging
+        KeyBinding::new("f7", merge_view::NextConflict, Some("Merge || Diff")),
+        KeyBinding::new("shift-f7", merge_view::PreviousConflict, Some("Merge || Diff")),
+        KeyBinding::new(cmd!("alt-left"), merge_view::TakeOurs, Some("Merge")),
+        KeyBinding::new(cmd!("alt-right"), merge_view::TakeTheirs, Some("Merge")),
+        KeyBinding::new(cmd!("enter"), merge_view::FinishFile, Some("Merge")),
         // Terminal
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-shift-c" }, terminal::CopyOutput, Some("Terminal")),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" }, terminal::PasteInput, Some("Terminal")),
@@ -230,7 +247,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new(cmd!("alt-r"), Resume, None),
         KeyBinding::new("f9", Resume, None),
         KeyBinding::new("f8", StepOver, None),
-        KeyBinding::new("f7", StepInto, None),
+        KeyBinding::new("f7", StepInto, Some("Workspace")),
         KeyBinding::new("shift-f8", StepOut, None),
         KeyBinding::new("shift-f10", RunSelected, None),
         KeyBinding::new("shift-f9", DebugSelected, None),

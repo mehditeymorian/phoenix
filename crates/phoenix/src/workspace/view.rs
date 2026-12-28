@@ -173,6 +173,7 @@ impl Workspace {
             let (label, preview, dirty, badge) = match tab {
                 Tab::Editor { editor, preview, .. } => (format!("{folder}{name}"), *preview, editor.read(cx).buffer.read(cx).is_dirty(), file_badge(packs.for_path(&path).as_deref(), cx)),
                 Tab::Diff(diff) => (diff.read(cx).title.clone(), false, false, small_icon("split", theme.muted).into_any_element()),
+                Tab::View(view) => (view.title.to_string(), false, false, small_icon(view.icon, theme.muted).into_any_element()),
             };
             let color = git.get(&path).map_or(theme.text, |k| theme.change(*k));
             let full = project.relative(&path);
@@ -262,13 +263,35 @@ impl Workspace {
                     let _ = keep.update(cx, |b, cx| b.save(cx));
                 })))
         });
+        // A file git left with conflict markers opens as text too; point at the better way.
+        let path = tab.path(cx);
+        let clash = matches!(tab, Tab::Editor { .. }).then(|| {
+            let project = self.project.read(cx);
+            let root = &project.repo.as_ref()?.root;
+            project.git.conflicts.iter().find(|c| !c.resolved && c.mergeable() && root.join(&c.path) == path).map(|c| c.path.clone())
+        });
+        let clash = clash.flatten().map(|path| {
+            div()
+                .flex_none()
+                .px(px(14.))
+                .py(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .bg(theme.removed_bg)
+                .text_size(px(13.))
+                .child(div().flex_1().child("This file has conflicts."))
+                .child(button("resolve", "Resolve", true, cx).h(px(25.)).on_click(cx.listener(move |this, _, window, cx| this.open_merge(&path, window, cx))))
+        });
         let body = match tab {
             Tab::Editor { editor, .. } => editor.clone().into_any_element(),
             Tab::Diff(diff) => diff.clone().into_any_element(),
+            Tab::View(tab) => tab.view.clone().into_any_element(),
         };
         island
             .child(self.tab_bar(index, cx))
             .children(banner)
+            .children(clash)
             .children(pane.find.clone())
             .child(div().flex_1().min_h(px(0.)).child(body))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
@@ -711,7 +734,17 @@ impl Workspace {
             ToggleBreakpoint => |t, _w, cx| if let (Some(e), Some(path)) = (t.active_editor(), t.active_path(cx)) { let line = e.read(cx).position(cx).line; t.project.update(cx, |p, cx| p.toggle_breakpoint(&path, line, cx)); e.update(cx, |_, cx| cx.notify()) };
             CommitChanges => |t, w, cx| { t.show_tool(Tool::Commit, cx); let f = t.commit.read(cx).message.read(cx).focus.clone(); w.focus(&f, cx) };
             Push => |t, _w, cx| t.push(cx);
-            Pull => |t, _w, cx| t.pull(cx);
+            Pull => |t, w, cx| t.pull(w, cx);
+            Fetch => |t, _w, cx| t.fetch(cx);
+            MergeBranch => |t, w, cx| t.merge_branch(w, cx);
+            RebaseBranch => |t, w, cx| t.rebase_branch(w, cx);
+            Stash => |t, w, cx| t.stash(w, cx);
+            Unstash => |t, w, cx| t.unstash(w, cx);
+            ResolveConflicts => |t, w, cx| if !t.next_conflict(w, cx) { t.show_toast("There are no conflicts to resolve".into(), false, cx) };
+            CompareWithBranch => |t, w, cx| t.compare_with_branch(w, cx);
+            CompareWithRevision => |t, w, cx| t.compare_with_revision(w, cx);
+            CompareWithClipboard => |t, w, cx| t.compare_with_clipboard(w, cx);
+            CompareWithFile => |t, w, cx| t.compare_with_file(w, cx);
             Branches => |t, w, cx| t.branches(w, cx);
             ShowDiff => |t, w, cx| t.show_diff(w, cx);
             Annotate => |t, _w, cx| t.annotate(cx);

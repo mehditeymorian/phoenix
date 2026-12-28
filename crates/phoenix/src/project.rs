@@ -6,6 +6,7 @@ use crate::ui::ask;
 use gpui::*;
 use phoenix_core::dap::{self, Breakpoints, Frame};
 use phoenix_core::git::{Repo, Status as GitStatus};
+use phoenix_core::vcs::Outcome;
 use phoenix_core::index::{self, Ignored, Index};
 use phoenix_core::lsp::{self, Diagnostic, Document, Location, Position, Server, Servers, Severity, WorkspaceEdit};
 use phoenix_core::pack::Registry;
@@ -32,6 +33,8 @@ mod parking_lot_shim {
 pub enum ProjectEvent {
     Files,
     Git,
+    /// A git command stopped because the two sides collide.
+    Conflicts,
     Problems,
     Servers,
     Runs,
@@ -61,6 +64,8 @@ pub struct Project {
     pub servers: Arc<Servers>,
     pub repo: Option<Repo>,
     pub git: GitStatus,
+    /// Changes, by content, that the user keeps out of the next commit.
+    pub left_out: HashMap<String, std::collections::HashSet<u64>>,
     ignored: Option<Arc<Ignored>>,
     buffers: HashMap<PathBuf, WeakEntity<Buffer>>,
     pub diagnostics: BTreeMap<PathBuf, Vec<Diagnostic>>,
@@ -183,6 +188,7 @@ impl Project {
             servers,
             repo: None,
             git: GitStatus::default(),
+            left_out: HashMap::new(),
             ignored: None,
             buffers: HashMap::new(),
             diagnostics: BTreeMap::new(),
@@ -690,6 +696,36 @@ impl Project {
                 this.refresh_git(cx);
             });
             ok
+        })
+    }
+
+    /// A git command that may stop at conflicts, which is not a failure.
+    pub fn git_operation(&mut self, done: String, work: impl FnOnce(&Repo) -> anyhow::Result<Outcome> + Send + 'static, cx: &mut Context<Self>) -> Task<Option<Outcome>> {
+        let Some(repo) = self.repo.clone() else { return Task::ready(None) };
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { work(&repo).and_then(|o| Ok((o, repo.status()?))) }).await;
+            this.update(cx, |this, cx| {
+                let outcome = match result {
+                    Ok((outcome, status)) => {
+                        this.git = status;
+                        cx.emit(ProjectEvent::Git);
+                        match outcome {
+                            Outcome::Done => cx.emit(ProjectEvent::Notice(done)),
+                            Outcome::Conflicts => cx.emit(ProjectEvent::Conflicts),
+                        }
+                        Some(outcome)
+                    }
+                    Err(error) => {
+                        cx.emit(ProjectEvent::Error(format!("{error:#}")));
+                        None
+                    }
+                };
+                this.refresh_git(cx);
+                cx.notify();
+                outcome
+            })
+            .ok()
+            .flatten()
         })
     }
 

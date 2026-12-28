@@ -9,17 +9,17 @@ use phoenix_core::index::{FileHit, SymbolHit};
 use phoenix_core::lsp::Location;
 use phoenix_core::run::{self, Config};
 
-fn glyph(name: &'static str) -> Rc<dyn Fn(&App) -> AnyElement> {
+pub(super) fn glyph(name: &'static str) -> Rc<dyn Fn(&App) -> AnyElement> {
     Rc::new(move |cx| icon(name, Theme::of(cx).muted).into_any_element())
 }
 
-fn item(icon: Rc<dyn Fn(&App) -> AnyElement>, label: impl Into<String>, detail: impl Into<String>, choose: impl Fn(&mut Window, &mut App) + 'static) -> Item {
+pub(super) fn item(icon: Rc<dyn Fn(&App) -> AnyElement>, label: impl Into<String>, detail: impl Into<String>, choose: impl Fn(&mut Window, &mut App) + 'static) -> Item {
     Item { icon, label: label.into(), positions: Vec::new(), detail: detail.into(), right: String::new(), mono: false, choose: Rc::new(choose) }
 }
 
 impl Workspace {
     /// Wraps a workspace method so a picker item can call it later.
-    fn later(cx: &Context<Self>, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
+    pub(super) fn later(cx: &Context<Self>, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
         let weak = cx.entity().downgrade();
         move |window, cx| {
             let _ = weak.update(cx, |this, cx| act(this, window, cx));
@@ -447,130 +447,6 @@ impl Workspace {
         if let Some(run) = self.runs.get(self.run) {
             run.read(cx).interrupt();
         }
-    }
-
-    // ---------------------------------------------------------------- git
-
-    pub fn branches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.project.read(cx).repo.clone() else {
-            return self.show_toast("This folder is not a git repository".into(), false, cx);
-        };
-        let list = cx.background_executor().spawn(async move { repo.branches().unwrap_or_default() });
-        cx.spawn_in(window, async move |this, cx| {
-            let branches = list.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let git = this.project.read(cx).git.clone();
-                let sync = match (git.ahead, git.behind) {
-                    (0, 0) => String::new(),
-                    (up, 0) => format!("{up} to push"),
-                    (0, down) => format!("{down} to pull"),
-                    (up, down) => format!("{up} to push, {down} to pull"),
-                };
-                let mut items = vec![
-                    item(glyph("pull"), "Update project", "git pull", Self::later(cx, |w, _, cx| w.pull(cx))),
-                    item(glyph("push"), "Push", sync, Self::later(cx, |w, _, cx| w.push(cx))),
-                    item(glyph("plus"), "New branch…", "", Self::later(cx, |w, window, cx| {
-                        w.prompt("New branch", "", "Create", window, cx, |w, name, _, cx| {
-                            let done = format!("Now on {name}");
-                            w.project.update(cx, |p, cx| p.git_command(done, move |repo| repo.create_branch(name.trim()), cx)).detach();
-                        })
-                    })),
-                ];
-                items.extend(branches.into_iter().map(|(name, current)| {
-                    let branch = name.clone();
-                    let base = item(glyph(if current { "check" } else { "branch" }), name, if current { "current" } else { "" }, Self::later(cx, move |w, _, cx| {
-                        if current {
-                            return;
-                        }
-                        w.save_everything(cx);
-                        let (branch, done) = (branch.clone(), format!("Now on {branch}"));
-                        w.project.update(cx, |p, cx| p.git_command(done, move |repo| repo.checkout(&branch), cx)).detach();
-                    }));
-                    Item { mono: true, ..base }
-                }));
-                this.pick("Git Branches", "Filter", vec![], 0, "", 520., fixed(items), window, cx);
-            });
-        })
-        .detach();
-    }
-
-    pub fn push(&mut self, cx: &mut Context<Self>) {
-        self.project.update(cx, |p, cx| p.git_command("Pushed".into(), |repo| repo.push(), cx)).detach();
-    }
-
-    pub fn pull(&mut self, cx: &mut Context<Self>) {
-        self.save_everything(cx);
-        self.project.update(cx, |p, cx| p.git_command("Up to date".into(), |repo| repo.pull(), cx)).detach();
-    }
-
-    fn diff_live(&mut self, revision: &str, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.project.read(cx).repo.clone() else { return };
-        let full = repo.root.join(path);
-        let old = repo.text_at(revision, path).unwrap_or_default();
-        let live = if full.exists() { self.project.update(cx, |p, cx| p.open_buffer(&full, cx)).ok() } else { None };
-        let new = live.as_ref().map(|b| b.read(cx).text().to_string()).unwrap_or_default();
-        let name = path.rsplit('/').next().unwrap_or(path).to_string();
-        let project = self.project.clone();
-        let view = cx.new(|cx| DiffView::new(name, full, old, new, live, &project, cx));
-        self.open_diff(view, window, cx);
-    }
-
-    pub fn diff_with_head(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.diff_live("HEAD", path, window, cx);
-    }
-
-    pub fn diff_since(&mut self, snapshot: &str, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.diff_live(snapshot, path, window, cx);
-    }
-
-    pub fn diff_commit(&mut self, hash: &str, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.project.read(cx).repo.clone() else { return };
-        let old = repo.text_at(&format!("{hash}^"), path).unwrap_or_default();
-        let new = repo.text_at(hash, path).unwrap_or_default();
-        let name = format!("{} at {}", path.rsplit('/').next().unwrap_or(path), &hash[..8.min(hash.len())]);
-        let (project, full) = (self.project.clone(), repo.root.join(path));
-        let view = cx.new(|cx| DiffView::new(name, full, old, new, None, &project, cx));
-        self.open_diff(view, window, cx);
-    }
-
-    fn relative_to_repo(&self, cx: &App) -> Option<String> {
-        let repo = self.project.read(cx).repo.clone()?;
-        Some(self.active_path(cx)?.strip_prefix(&repo.root).ok()?.to_string_lossy().to_string())
-    }
-
-    pub fn show_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = self.relative_to_repo(cx) {
-            self.diff_with_head(&path, window, cx);
-        }
-    }
-
-    pub fn file_history(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = self.relative_to_repo(cx) {
-            self.log.update(cx, |l, cx| l.show(Some(path), cx));
-            self.show_tool(Tool::Git, cx);
-        }
-    }
-
-    pub fn annotate(&mut self, cx: &mut Context<Self>) {
-        let (Some(editor), Some(repo), Some(path)) = (self.active_editor(), self.project.read(cx).repo.clone(), self.active_path(cx)) else { return };
-        if editor.read(cx).blame.is_some() {
-            return editor.update(cx, |e, cx| {
-                e.blame = None;
-                cx.notify();
-            });
-        }
-        let work = cx.background_executor().spawn(async move { repo.blame(&path) });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(lines) => editor.update(cx, |e, cx| {
-                    e.blame = Some(lines);
-                    cx.notify();
-                }),
-                Err(error) => this.show_toast(format!("{error:#}"), true, cx),
-            });
-        })
-        .detach();
     }
 
     // ---------------------------------------------------------------- files

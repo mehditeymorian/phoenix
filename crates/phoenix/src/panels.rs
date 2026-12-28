@@ -8,13 +8,13 @@ use crate::workspace::Workspace;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use phoenix_core::dap::Variable;
-use phoenix_core::git::{Change, ChangeKind, Commit};
+use phoenix_core::git::{self, Change, ChangeKind};
 use phoenix_core::lsp::{Position, Severity};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 
-fn list_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+pub fn list_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
     let theme = Theme::of(cx).clone();
     div()
         .id(id)
@@ -31,7 +31,7 @@ fn list_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div>
         .when(!selected, |d| d.hover(move |s| s.bg(theme.hover)))
 }
 
-fn split_path(path: &str) -> (&str, &str) {
+pub fn split_path(path: &str) -> (&str, &str) {
     path.rsplit_once('/').map_or(("", path), |(dir, name)| (dir, name))
 }
 
@@ -72,13 +72,33 @@ impl CommitPanel {
             return;
         }
         self.busy = true;
+        let left_out = self.project.read(cx).left_out.clone();
         let count = paths.len();
         let done = format!("Committed {count} file{}{}", if count == 1 { "" } else { "s" }, if push { " and pushed" } else { "" });
         let task = self.project.update(cx, |p, cx| {
             p.git_command(
                 done,
                 move |repo| {
-                    repo.commit(&paths, &message, amend)?;
+                    // Files with changes left out are committed as the text without those changes.
+                    let (mut whole, mut parts) = (Vec::new(), Vec::new());
+                    for path in paths {
+                        let part = left_out.get(&path).and_then(|keys| {
+                            let old = repo.text_at("HEAD", &path)?;
+                            let new = std::fs::read_to_string(repo.root.join(&path)).ok()?;
+                            let mut some_out = false;
+                            let text = phoenix_core::vcs::apply_hunks(&old, &new, |h| {
+                                let out = keys.contains(&git::hunk_key(h, &old, &new));
+                                some_out |= out;
+                                !out
+                            });
+                            some_out.then_some(text)
+                        });
+                        match part {
+                            Some(text) => parts.push((path, text)),
+                            None => whole.push(path),
+                        }
+                    }
+                    repo.commit_parts(&whole, &parts, &message, amend)?;
                     if push { repo.push() } else { Ok(()) }
                 },
                 cx,
@@ -89,6 +109,7 @@ impl CommitPanel {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 if ok {
+                    this.project.update(cx, |p, _| p.left_out.clear());
                     this.amend = false;
                     this.message.update(cx, |m, cx| m.set_value("", cx));
                 }
@@ -112,6 +133,124 @@ impl CommitPanel {
     }
 }
 
+impl CommitPanel {
+    /// Shown instead of the commit form while a merge or rebase waits. Resolved files stay listed, and
+    /// can be opened again, because two conflicts often need to be looked at together.
+    fn render_operation(&self, git: &git::Status, header: Div, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::of(cx).clone();
+        let left = git.conflicts.iter().filter(|c| !c.resolved).count();
+        let title = git.operation.as_ref().map_or("Applying the stash left conflicts".to_string(), |o| o.title());
+        let state = match (left, git.conflicts.len()) {
+            (0, 0) => "No conflicts.".to_string(),
+            (0, n) => format!("All {n} conflicts are resolved."),
+            (left, n) => format!("{left} of {n} file{} to resolve.", if n == 1 { "" } else { "s" }),
+        };
+        let rows = git.conflicts.iter().enumerate().map(|(i, c)| {
+            let (dir, name) = split_path(&c.path);
+            let (open, undo, ours, theirs) = (c.path.clone(), c.path.clone(), c.path.clone(), c.path.clone());
+            let (resolved, mergeable) = (c.resolved, c.mergeable());
+            let pill = |id: &'static str, label: &'static str, tip: String| {
+                let hover = theme.hover;
+                div()
+                    .id((id, i))
+                    .flex_none()
+                    .h(px(20.))
+                    .px(px(7.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_size(px(11.5))
+                    .hover(move |s| s.bg(hover))
+                    .tooltip(move |_, cx| tooltip(tip.clone().into(), cx))
+                    .child(label)
+            };
+            let sides = git.operation.as_ref().map_or(("your files".to_string(), "the stash".to_string()), |o| (o.ours.clone(), o.theirs.clone()));
+            let gone = |ours: bool| if ours { c.code.starts_with('D') } else { c.code.ends_with('D') };
+            let tip = |ours: bool| {
+                let name = if ours { &sides.0 } else { &sides.1 };
+                if gone(ours) { format!("Delete the file, as in {name}") } else { format!("Take the whole file from {name}") }
+            };
+            list_row(("conflict", i), false, cx)
+                .h(px(44.))
+                .child(icon(if resolved { "check" } else { "merge" }, if resolved { theme.added } else { theme.error }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(div().truncate().line_height(px(17.)).when(resolved, |d| d.text_color(theme.muted)).child(name.to_string()))
+                        .child(div().truncate().line_height(px(15.)).text_size(px(11.5)).text_color(theme.faint).child(if dir.is_empty() { c.describe().to_string() } else { format!("{}, {dir}", c.describe()) })),
+                )
+                .when(resolved, |d| {
+                    d.child(pill("undo", "Undo", "Bring the conflict back".into()).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let _ = this.workspace.update(cx, |w, cx| w.unresolve(undo.clone(), cx));
+                    })))
+                })
+                .when(!resolved, |d| {
+                    d.child(pill("yours", "Yours", tip(true)).on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        let _ = this.workspace.update(cx, |w, cx| w.take_side(ours.clone(), true, window, cx));
+                    })))
+                    .child(pill("theirs", "Theirs", tip(false)).on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        let _ = this.workspace.update(cx, |w, cx| w.take_side(theirs.clone(), false, window, cx));
+                    })))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let _ = this.workspace.update(cx, |w, cx| {
+                        if !resolved && mergeable {
+                            w.open_merge(&open, window, cx)
+                        } else if resolved {
+                            w.diff_with_head(&open, window, cx)
+                        }
+                    });
+                }))
+        });
+        let rows: Vec<_> = rows.collect();
+        let more = git.conflicts.iter().any(|c| !c.resolved && c.mergeable());
+        let stepping = git.operation.as_ref().is_some_and(|o| o.kind != phoenix_core::vcs::OperationKind::Merge);
+        let act = |f: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+                let _ = this.workspace.update(cx, |w, cx| f(w, window, cx));
+            })
+        };
+        let buttons = div()
+            .flex_none()
+            .p(px(10.))
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .border_t_1()
+            .border_color(theme.border)
+            .child(button("continue", if more { "Resolve next" } else if stepping { "Continue" } else { "Finish merge" }, true, cx).when(left > 0 && !more, |d| d.opacity(0.5)).on_click(act(|w, window, cx| {
+                if w.project.read(cx).git.conflicts.iter().any(|c| !c.resolved) {
+                    w.next_conflict(window, cx);
+                } else {
+                    w.continue_operation(cx)
+                }
+            })))
+            .when(stepping, |d| d.child(button("skip", "Skip commit", false, cx).on_click(act(|w, _, cx| w.skip_commit(cx)))))
+            .child(button("abort", "Abort…", false, cx).on_click(act(|w, window, cx| w.abort_operation(window, cx))));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(14.))
+                    .pb(px(10.))
+                    .child(div().text_size(px(13.)).line_height(px(19.)).child(title))
+                    .child(div().text_size(px(12.)).text_color(if left > 0 { theme.error } else { theme.muted }).child(state)),
+            )
+            .child(div().id("conflicts").flex_1().min_h(px(0.)).px(px(6.)).overflow_y_scroll().children(rows))
+            .when(git.operation.is_some(), |d| d.child(buttons))
+    }
+}
+
 impl Render for CommitPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
@@ -122,6 +261,9 @@ impl Render for CommitPanel {
             .child(icon_button("refresh", "refresh", "Refresh", cx).on_click(cx.listener(|this, _, _, cx| this.project.update(cx, |p, cx| p.refresh_git(cx)))));
         if !has_repo {
             return div().size_full().flex().flex_col().child(header).child(empty("This folder is not a git repository.", cx));
+        }
+        if git.operation.is_some() || !git.conflicts.is_empty() {
+            return self.render_operation(&git, header, cx);
         }
         let included = git.changes.iter().filter(|c| self.takes(c)).count();
         let all = included == git.changes.len();
@@ -170,9 +312,11 @@ impl Render for CommitPanel {
                                     .child(name.to_string()),
                             )
                             .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(12.)).text_color(theme.faint).child(dir.to_string()))
+                            .when(this.project.read(cx).left_out.contains_key(&change.path), |d| d.child(div().flex_none().text_size(px(11.)).text_color(theme.accent).child("part")))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.selected = Some(path.clone());
-                                let _ = this.workspace.update(cx, |w, cx| w.diff_with_head(&path, window, cx));
+                                let conflict = this.project.read(cx).git.conflicts.iter().any(|c| c.path == path && !c.resolved && c.mergeable());
+                                let _ = this.workspace.update(cx, |w, cx| if conflict { w.open_merge(&path, window, cx) } else { w.diff_with_head(&path, window, cx) });
                                 cx.notify();
                             }))
                             .into_any_element()
@@ -477,126 +621,6 @@ impl Render for StructurePanel {
         ).px(px(6.))
         .flex_1();
         div().size_full().flex().flex_col().child(header).child(list)
-    }
-}
-
-// ---------------------------------------------------------------- git log
-
-pub struct LogPanel {
-    project: Entity<Project>,
-    workspace: WeakEntity<Workspace>,
-    commits: Vec<Commit>,
-    pub path: Option<String>,
-    selected: Option<usize>,
-    changes: Vec<Change>,
-    loading: Task<()>,
-}
-
-impl LogPanel {
-    pub fn new(project: Entity<Project>, workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
-        cx.subscribe(&project, |this: &mut Self, _, event, cx| {
-            if matches!(event, ProjectEvent::Git) && !this.commits.is_empty() {
-                this.reload(cx);
-            }
-        })
-        .detach();
-        Self { project, workspace, commits: Vec::new(), path: None, selected: None, changes: Vec::new(), loading: Task::ready(()) }
-    }
-
-    pub fn show(&mut self, path: Option<String>, cx: &mut Context<Self>) {
-        self.path = path;
-        self.selected = None;
-        self.changes.clear();
-        self.reload(cx);
-    }
-
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.project.read(cx).repo.clone() else { return };
-        let path = self.path.clone();
-        self.loading = cx.spawn(async move |this, cx| {
-            let commits = cx.background_executor().spawn(async move { repo.log(500, path.as_deref()) }).await.unwrap_or_default();
-            let _ = this.update(cx, |this, cx| {
-                this.commits = commits;
-                cx.notify();
-            });
-        });
-    }
-
-    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.selected = Some(index);
-        let (Some(repo), Some(commit)) = (self.project.read(cx).repo.clone(), self.commits.get(index).cloned()) else { return };
-        self.loading = cx.spawn(async move |this, cx| {
-            let changes = cx.background_executor().spawn(async move { repo.commit_changes(&commit.hash) }).await.unwrap_or_default();
-            let _ = this.update(cx, |this, cx| {
-                this.changes = changes;
-                cx.notify();
-            });
-        });
-        cx.notify();
-    }
-}
-
-impl Render for LogPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(cx).clone();
-        let title = self.path.as_ref().map_or("Git Log".to_string(), |p| format!("History of {p}"));
-        let header = panel_header(title, cx).when(self.path.is_some(), |d| {
-            d.child(button("all-commits", "Whole project", false, cx).on_click(cx.listener(|this, _, _, cx| this.show(None, cx))))
-        });
-        let list = uniform_list(
-            "log",
-            self.commits.len(),
-            cx.processor(|this, range: Range<usize>, _, cx| {
-                let theme = Theme::of(cx).clone();
-                range
-                    .map(|i| {
-                        let commit = this.commits[i].clone();
-                        let refs = commit.refs.split(", ").filter(|r| !r.is_empty()).map(|r| {
-                            let name = r.trim_start_matches("HEAD -> ").trim_start_matches("tag: ").to_string();
-                            div().flex_none().px(px(6.)).rounded(px(5.)).bg(theme.selected).text_size(px(11.)).text_color(theme.accent).child(name)
-                        });
-                        let refs: Vec<_> = refs.collect();
-                        list_row(i, this.selected == Some(i), cx)
-                            .child(div().size(px(7.)).flex_none().rounded_full().bg(theme.accent.opacity(0.7)))
-                            .child(div().min_w(px(0.)).truncate().child(commit.subject.clone()))
-                            .children(refs)
-                            .child(div().flex_1())
-                            .child(div().w(px(130.)).flex_none().truncate().text_size(px(12.)).text_color(theme.muted).child(commit.author.clone()))
-                            .child(div().w(px(120.)).flex_none().text_size(px(12.)).text_color(theme.faint).child(commit.when.clone()))
-                            .on_click(cx.listener(move |this, _, _, cx| this.select(i, cx)))
-                            .into_any_element()
-                    })
-                    .collect()
-            }),
-        ).px(px(6.))
-        .flex_1();
-        let details = self.selected.and_then(|i| self.commits.get(i)).map(|commit| {
-            let hash = commit.hash.clone();
-            let files = self.changes.iter().enumerate().map(|(i, change)| {
-                let (dir, name) = split_path(&change.path);
-                let (hash, path) = (hash.clone(), change.path.clone());
-                list_row(("file", i), false, cx)
-                    .child(file_badge(self.project.read(cx).packs.for_path(change.path.as_ref()).as_deref(), cx))
-                    .child(div().flex_none().max_w(relative(0.7)).truncate().text_color(theme.change(change.kind)).child(name.to_string()))
-                    .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(12.)).text_color(theme.faint).child(dir.to_string()))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let _ = this.workspace.update(cx, |w, cx| w.diff_commit(&hash, &path, window, cx));
-                    }))
-            });
-            div()
-                .id("commit-files")
-                .w(px(340.))
-                .flex_none()
-                .h_full()
-                .border_l_1()
-                .border_color(theme.border)
-                .overflow_y_scroll()
-                .child(div().px(px(14.)).py(px(10.)).text_size(px(13.)).child(commit.subject.clone()).child(
-                    div().pt(px(4.)).text_size(px(12.)).text_color(theme.muted).child(format!("{} by {}, {}", &commit.hash[..8.min(commit.hash.len())], commit.author, commit.when)),
-                ))
-                .children(files)
-        });
-        div().size_full().flex().flex_col().child(header).child(div().flex_1().min_h(px(0.)).flex().child(div().flex_1().min_w(px(0.)).h_full().flex().flex_col().child(list)).children(details))
     }
 }
 

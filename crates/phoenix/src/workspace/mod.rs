@@ -1,5 +1,6 @@
 //! The window: editors in the middle, tool windows around them, popups above.
 //! `navigate` holds the commands, `view` draws.
+mod git;
 mod navigate;
 mod view;
 
@@ -7,6 +8,7 @@ use crate::agent::AgentPanel;
 use crate::dialogs::{FindBar, FindBarClosed, FindDialog, FindEvent, Page, SettingsEvent, SettingsView};
 use crate::diff::{DiffEvent, DiffView};
 use crate::editor::{Editor, EditorEvent, Mode};
+use crate::log_panel::LogPanel;
 use crate::panels::*;
 use crate::picker::{Dismissed, Picker, Source};
 use crate::project::{Project, ProjectEvent};
@@ -53,6 +55,19 @@ impl Tool {
 pub enum Tab {
     Editor { editor: Entity<Editor>, path: PathBuf, preview: bool },
     Diff(Entity<DiffView>),
+    /// Anything else that fills a tab: the merge view, a table, a preview.
+    View(ViewTab),
+}
+
+#[derive(Clone)]
+pub struct ViewTab {
+    /// One tab per key.
+    pub key: String,
+    pub title: SharedString,
+    pub icon: &'static str,
+    pub path: Option<PathBuf>,
+    pub view: AnyView,
+    pub focus: FocusHandle,
 }
 
 impl Tab {
@@ -60,12 +75,14 @@ impl Tab {
         match self {
             Tab::Editor { path, .. } => path.clone(),
             Tab::Diff(diff) => diff.read(cx).path.clone(),
+            Tab::View(tab) => tab.path.clone().unwrap_or_default(),
         }
     }
     fn focus(&self, cx: &App) -> FocusHandle {
         match self {
             Tab::Editor { editor, .. } => editor.read(cx).focus.clone(),
             Tab::Diff(diff) => diff.read(cx).focus.clone(),
+            Tab::View(tab) => tab.focus.clone(),
         }
     }
 }
@@ -176,7 +193,7 @@ impl Workspace {
             structure: cx.new(|_| StructurePanel::new(weak.clone())),
             find: cx.new(|_| FindPanel::new(project.clone(), weak.clone())),
             problems: cx.new(|cx| ProblemsPanel::new(project.clone(), weak.clone(), cx)),
-            log: cx.new(|cx| LogPanel::new(project.clone(), weak.clone(), cx)),
+            log: cx.new(|cx| LogPanel::new(project.clone(), weak.clone(), window, cx)),
             debug: cx.new(|cx| DebugPanel::new(project.clone(), window, cx)),
             agent: cx.new(|cx| AgentPanel::new(project.clone(), weak.clone(), window, cx)),
             project,
@@ -221,6 +238,12 @@ impl Workspace {
                 if self.project.read(cx).debug.as_ref().is_none_or(|d| d.paused.is_none()) {
                     self.mark_paused(None, cx);
                 }
+            }
+            ProjectEvent::Conflicts => {
+                self.show_tool(Tool::Commit, cx);
+                let count = self.project.read(cx).git.conflicts.iter().filter(|c| !c.resolved).count();
+                self.show_toast(format!("{count} file{} changed on both sides", if count == 1 { "" } else { "s" }), false, cx);
+                self.next_conflict(window, cx);
             }
             ProjectEvent::Servers => {
                 for editor in self.editors() {
@@ -275,7 +298,7 @@ impl Workspace {
     pub fn active_editor(&self) -> Option<Entity<Editor>> {
         match self.active_tab()? {
             Tab::Editor { editor, .. } => Some(editor.clone()),
-            Tab::Diff(_) => None,
+            _ => None,
         }
     }
 
@@ -449,6 +472,25 @@ impl Workspace {
             }
         }
         self.focus_changed(cx);
+    }
+
+    pub fn open_view(&mut self, tab: ViewTab, window: &mut Window, cx: &mut Context<Self>) {
+        let known = self.panes.iter().enumerate().find_map(|(p, pane)| Some((p, pane.tabs.iter().position(|t| matches!(t, Tab::View(v) if v.key == tab.key))?)));
+        let (pane, at) = known.unwrap_or_else(|| {
+            let pane = &mut self.panes[self.pane];
+            let at = (pane.active + 1).min(pane.tabs.len());
+            pane.tabs.insert(at, Tab::View(tab));
+            (self.pane, at)
+        });
+        self.select_tab(pane, at, window, cx);
+    }
+
+    pub fn close_view(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        for pane in (0..self.panes.len()).rev() {
+            if let Some(at) = self.panes[pane].tabs.iter().position(|t| matches!(t, Tab::View(v) if v.key == key)) {
+                return self.close_tab(pane, at, window, cx);
+            }
+        }
     }
 
     pub fn save_everything(&mut self, cx: &mut Context<Self>) {

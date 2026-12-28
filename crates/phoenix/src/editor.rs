@@ -100,6 +100,8 @@ pub struct Editor {
     pub occurrences: Vec<Range<usize>>,
     pub blame: Option<Vec<BlameLine>>,
     pub paused_line: Option<u32>,
+    /// Coloured stretches of lines, set by views that build on the editor: (lines, colour, current).
+    pub bands: Vec<(Range<u32>, Hsla, bool)>,
     pub hover_line: Option<u32>,
     pub blink_on: bool,
     focused: bool,
@@ -161,6 +163,7 @@ impl Editor {
             occurrences: Vec::new(),
             blame: None,
             paused_line: None,
+            bands: Vec::new(),
             hover_line: None,
             blink_on: true,
             focused: false,
@@ -213,6 +216,7 @@ impl Editor {
                         *s = Selection { anchor: map(s.anchor), head: map(s.head) };
                     }
                     self.completion = None;
+                    self.occurrences.clear();
                 }
                 let limit = self.buffer.read(cx).line_count() as u32;
                 self.folded.retain(|f| f.1 < limit);

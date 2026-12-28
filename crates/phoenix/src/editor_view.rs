@@ -337,6 +337,24 @@ impl EditorElement {
             {
                 band(window, editor.row_of(buffer.line_of(selection.head) as u32), theme.caret_row);
             }
+            for (lines, color, current) in &editor.bands {
+                let (top, bottom) = (layout.row_top(lines.start as usize), layout.row_top(lines.end as usize));
+                if bottom < layout.bounds.top() || top > layout.bounds.bottom() {
+                    continue;
+                }
+                let edge = |window: &mut Window, y: Pixels, height: f32, color: Hsla| {
+                    window.paint_quad(fill(Bounds::from_corners(point(layout.bounds.left(), y), point(right, y + px(height))), color));
+                };
+                if lines.is_empty() {
+                    edge(window, top, 2., color.opacity(0.7));
+                } else {
+                    edge(window, top, f32::from(bottom - top), color.opacity(0.13));
+                }
+                if *current {
+                    edge(window, top, 1., color.opacity(0.6));
+                    edge(window, bottom - px(1.), 1., color.opacity(0.6));
+                }
+            }
             if let Some(line) = editor.paused_line {
                 band(window, editor.row_of(line), theme.paused_bg);
             }
