@@ -14,6 +14,7 @@ mod markdown;
 mod merge_view;
 mod panels;
 mod picker;
+mod plugins;
 mod preview;
 mod project;
 mod settings;

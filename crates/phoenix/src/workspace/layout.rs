@@ -102,6 +102,12 @@ impl Tools {
             self.hidden = std::mem::take(&mut self.open);
         }
     }
+    /// Closes windows of plugins that are not in the list any more.
+    pub fn close_plugins(&mut self, known: &[u32]) {
+        let gone = |t: &Tool| matches!(t, Tool::Plugin(id) if !known.contains(id));
+        self.open.retain(|_, t| !gone(t));
+        self.hidden.retain(|_, t| !gone(t));
+    }
     pub fn on(&self, dock: Dock) -> Vec<Tool> {
         Place::ALL.iter().filter(|p| p.dock() == dock).filter_map(|p| self.at(*p)).collect()
     }

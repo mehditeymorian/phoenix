@@ -40,7 +40,7 @@ impl Render for Chip {
     }
 }
 
-const STRIPES: [(Tool, &str, &str); 11] = [
+pub(super) const STRIPES: [(Tool, &str, &str); 11] = [
     (Tool::Project, "folder", "Project"),
     (Tool::Commit, "commit", "Commit"),
     (Tool::Structure, "structure", "Structure"),
@@ -68,12 +68,14 @@ impl Workspace {
             Tool::Terminal => Box::new(TerminalTool),
             Tool::Agent => Box::new(AgentTool),
             Tool::Database => Box::new(DatabaseTool),
+            Tool::Plugin(_) => Box::new(gpui::NoAction {}),
         }
     }
 
     fn stripe_button(&self, tool: Tool, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
-        let (_, glyph, name) = STRIPES.iter().find(|s| s.0 == tool).copied().unwrap();
+        let Some((_, glyph, name)) = self.all_tools(cx).into_iter().find(|s| s.0 == tool) else { return div().into_any_element() };
+        let (title, chip) = (name.clone(), name.clone());
         let open = self.tools.is_open(tool);
         let keys = crate::dialogs::shortcut(&*Self::action_for(tool), cx).unwrap_or_default();
         let project = self.project.read(cx);
@@ -96,12 +98,15 @@ impl Workspace {
             .cursor_pointer()
             .when(open, |d| d.bg(theme.accent))
             .when(!open, |d| d.hover(|s| s.bg(theme.hover)))
-            .tooltip(move |_, cx| tooltip(format!("{name}  {keys}").into(), cx))
-            .child(icon(glyph, if open { theme.on_accent } else { theme.muted }).size(px(18.)))
+            .tooltip(move |_, cx| tooltip(format!("{title}  {keys}").into(), cx))
+            .child(icon(&glyph, if open { theme.on_accent } else { theme.muted }).size(px(18.)))
             .when(busy, |d| d.child(div().absolute().top(px(4.)).right(px(4.)).size(px(7.)).rounded_full().bg(dot).border_1().border_color(theme.frame)))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle_tool(tool, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| this.tool_menu(tool, event.position, window, cx)))
-            .on_drag(ToolDrag(tool), move |_, _, _, cx| cx.new(|_| Chip(name.into())))
+            .on_drag(ToolDrag(tool), move |_, _, _, cx| {
+                let chip = chip.clone();
+                cx.new(|_| Chip(chip))
+            })
             .into_any_element()
     }
 
@@ -133,7 +138,7 @@ impl Workspace {
     /// One group of tool buttons. While a tool is dragged, empty groups show where it can go.
     fn tool_group(&self, place: Place, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
-        let tools: Vec<Tool> = STRIPES.iter().map(|s| s.0).filter(|t| self.tools.place(*t) == place).collect();
+        let tools: Vec<Tool> = self.all_tools(cx).into_iter().map(|s| s.0).filter(|t| self.tools.place(*t) == place).collect();
         let dragging = cx.has_active_drag();
         let accent = theme.accent;
         div()
@@ -682,6 +687,7 @@ impl Workspace {
             Tool::Structure => self.structure.clone().into_any_element(),
             Tool::Agent => self.agent.clone().into_any_element(),
             Tool::Database => self.data.clone().into_any_element(),
+            Tool::Plugin(id) => self.plugin_panels.get(&id).cloned().map_or_else(|| div().into_any_element(), |p| p.into_any_element()),
             Tool::Find => self.find.clone().into_any_element(),
             Tool::Debug => self.debug.clone().into_any_element(),
             Tool::Problems => self.problems.clone().into_any_element(),
@@ -762,6 +768,7 @@ impl Workspace {
             .text_color(theme.muted)
             .child(div().flex_1().min_w(px(0.)).flex().items_center().gap(px(3.)).overflow_hidden().children(trail))
             .children(activity.map(|a| div().flex_none().child(a)))
+            .children(self.plugins.read(cx).status().into_iter().map(|s| div().flex_none().child(s)).collect::<Vec<_>>())
             .children(missing.map(|name| {
                 div().id("missing").flex_none().cursor_pointer().text_color(theme.warning).child(format!("{name} is not installed")).on_click(cx.listener(|this, _, window, cx| this.install_server(window, cx)))
             }))
@@ -803,8 +810,13 @@ impl Workspace {
             items.push(MenuItem::new(format!("Index on disk  {}, {} files, {} symbols", usage::format(stats.disk_bytes as u64), stats.files, stats.symbols), |_, _, _| {}));
             items.push(MenuItem::separator());
         }
+        let plugin_names: Vec<(String, String)> = self.plugins.read(cx).list.iter().map(|p| (p.1.name.clone(), p.1.id.clone())).collect();
         for (name, _, bytes) in project.engines.iter().filter(|e| e.2 > 0 && e.0 != "Agent" && e.0 != "Debugger") {
             let server = name.clone();
+            if let Some((_, id)) = plugin_names.iter().find(|p| p.0 == *name).cloned() {
+                items.push(MenuItem::new(format!("Stop {name}  {}", usage::format(*bytes)), move |w, _, cx| w.plugins.update(cx, |p, cx| p.stop(&id, cx))));
+                continue;
+            }
             items.push(MenuItem::new(format!("Stop {name}  {}", usage::format(*bytes)), move |w, _, cx| w.project.read(cx).servers.stop(&server)));
         }
         items.push(MenuItem::new("Performance settings…", |w, window, cx| w.open_settings(Page::Intelligence, window, cx)));
@@ -1038,6 +1050,7 @@ impl Workspace {
             GitTool => |t, w, cx| t.toggle_tool(Tool::Git, w, cx);
             TerminalTool => |t, w, cx| t.toggle_tool(Tool::Terminal, w, cx);
             DatabaseTool => |t, w, cx| t.toggle_tool(Tool::Database, w, cx);
+            PluginsPage => |t, w, cx| t.open_settings(Page::Plugins, w, cx);
             crate::database::RunStatement => |t, w, cx| t.run_sql_file(w, cx);
             AgentTool => |t, w, cx| t.toggle_tool(Tool::Agent, w, cx);
             NewTerminal => |t, w, cx| t.new_terminal(None, w, cx);
@@ -1071,6 +1084,7 @@ impl Workspace {
                 }).detach()
             };
         )
+        .on_action(cx.listener(|this, command: &crate::plugins::PluginCommand, _, cx| this.plugin_command(&command.name, cx)))
         .on_action(cx.listener(|this, _: &editor::Escape, window, cx| {
             if this.overlay.is_some() {
                 return this.dismiss(window, cx);
@@ -1093,7 +1107,8 @@ impl Render for Workspace {
         let quiet = self.project.read(cx).root.is_none();
         let stripe = || div().w(px(40.)).flex_none().h_full().flex().flex_col().items_center().gap(px(4.));
         let line = |theme: &Theme| div().w(px(18.)).h(px(1.)).my(px(2.)).bg(theme.border);
-        let used = |place: Place| STRIPES.iter().any(|s| self.tools.place(s.0) == place);
+        let every = self.all_tools(cx);
+        let used = |place: Place| every.iter().any(|s| self.tools.place(s.0) == place);
         let grid = self.render_grid(&self.grid.clone(), Vec::new(), cx);
         let bottom = self.dock(Dock::Bottom, cx).map(|d| div().h(px(self.tools.bottom)).w_full().flex_none().child(d));
         let (inner, outer) = if self.tools.wide { (None, bottom) } else { (bottom, None) };

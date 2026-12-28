@@ -1,0 +1,24 @@
+id = "lines"
+name = "Line Tools"
+version = "1.0.0"
+description = "Sort, reverse, shuffle or number the selected lines, and remove repeated ones."
+api = 1
+command = ["python3", "main.py"]
+
+[[commands]]
+id = "sort"
+title = "Sort Lines"
+keys = "cmd-alt-shift-s"
+
+[[commands]]
+id = "unique"
+title = "Remove Repeated Lines"
+
+[[commands]]
+id = "more"
+title = "Change Lines"
+
+[[snippets]]
+prefix = "todo"
+title = "A dated TODO"
+body = "TODO(${1:name}): $0"

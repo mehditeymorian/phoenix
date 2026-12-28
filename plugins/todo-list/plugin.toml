@@ -1,0 +1,12 @@
+id = "todo-list"
+name = "TODO List"
+version = "1.0.0"
+description = "Every TODO and FIXME in the project, in one window."
+api = 1
+command = ["python3", "main.py"]
+events = ["saved"]
+
+[[panels]]
+id = "todos"
+title = "TODO List"
+icon = "check"

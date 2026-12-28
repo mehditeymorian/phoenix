@@ -24,3 +24,4 @@ gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 ignore = "0.4"
 pulldown-cmark = { version = "0.13.6", default-features = false }
+schemars = "1.2.3"

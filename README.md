@@ -21,6 +21,7 @@ It aims for the cohesion of the JetBrains IDEs without one app per language and 
 - **Databases**: PostgreSQL, MySQL and SQLite. Edit rows and see the SQL before it runs, consoles with completion that writes whole joins, and a searchable history.
 - **Windows**: split editors any way, put tool windows in six places, save layouts, and open a second complete window.
 - **Documents**: Markdown, CSV, SVG and pictures drawn natively, beside their source.
+- **Plugins**: commands, windows, problems, snippets and themes, [written in any language](docs/plugins.md).
 - **Themes**: change every colour as you watch, or import a theme from VS Code or JetBrains.
 - **Agents**: any program that speaks the [Agent Client Protocol](https://agentclientprotocol.com), such as Claude, Codex, Gemini CLI, Copilot or OpenCode.
 - **Quick look**: `phoenix file.go:42` opens a file at once, with no project and no index.
@@ -104,7 +105,6 @@ Then `phoenix packs add ./my-pack`. A grammar is native code: install packs only
 ## What is missing
 
 - Remote development, collaboration, a profiler, coverage.
-- Plugins beyond language packs. They are next: see [the roadmap](docs/roadmap.md).
 - Bidirectional text in the editor, and screen reader support.
 - Refactorings are those the language server offers. JetBrains has more.
 

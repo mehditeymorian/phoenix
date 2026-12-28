@@ -147,7 +147,7 @@ impl Theme {
     }
 
     pub fn named(name: &str) -> Option<Self> {
-        built_in().into_iter().find(|t| t.name == name).or_else(|| File::load(&path_of(name)).ok().map(|f| f.theme()))
+        built_in().into_iter().find(|t| t.name == name).or_else(|| File::load(&path_of(name)).ok().map(|f| f.theme())).or_else(|| custom().into_iter().find(|t| t.name == name))
     }
 
     pub fn code(&self, style: Style) -> Hsla {
@@ -380,7 +380,9 @@ pub fn write(color: Hsla) -> String {
 
 /// The user's own themes.
 pub fn custom() -> Vec<Theme> {
-    let files = std::fs::read_dir(folder()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "toml"));
+    // Plugins bring themes in a folder of their own.
+    let folders = std::iter::once(folder()).chain(phoenix_core::plugin::enabled().into_iter().map(|p| p.0.join("themes")));
+    let files = folders.filter_map(|f| std::fs::read_dir(f).ok()).flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "toml"));
     let mut themes: Vec<Theme> = files.filter_map(|p| File::load(&p).map_err(|e| log::warn!("{}: {e:#}", p.display())).ok()).map(File::theme).collect();
     themes.sort_by_key(|t| t.name.to_lowercase());
     themes

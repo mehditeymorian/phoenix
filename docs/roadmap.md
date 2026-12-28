@@ -10,7 +10,7 @@ Researched in December 2026.
 | Databases | [Introspection is the top complaint](https://blog.jetbrains.com/datagrip/2026/11/03/datagrip-and-database-tools-user-experience-survey-3-results/) about speed, and it gets in the way of queries | Schemas are read on a connection of their own, one schema at a time. Read-only is enforced by the server | 0.2 |
 | Themes | Themes need a plugin | A colour editor that applies as you type. Imports VS Code and JetBrains themes | 0.2 |
 | Documents | The Markdown preview is a browser | Drawn natively: Markdown, CSV, SVG, pictures | 0.2 |
-| Plugins | [APIs change every release](https://plugins.jetbrains.com/docs/intellij/api-changes-list.html), and a bad plugin slows the whole IDE | Plugins are separate programs speaking a small versioned protocol | next |
+| Plugins | [APIs change every release](https://plugins.jetbrains.com/docs/intellij/api-changes-list.html), and a bad plugin slows the whole IDE | Plugins are separate programs speaking a [small versioned protocol](plugins.md) | 0.3 |
 | Debugging | [Variables block stepping](https://youtrack.jetbrains.com/issue/GO-11137); profiling a normal run [took years to arrive](https://youtrack.jetbrains.com/issue/GO-7101) | Values load after the stop is shown. Any run can be profiled | next |
 | Indexing | [Nobody can tell why it re-indexes](https://news.ycombinator.com/item?id=48185188), and it takes every core | Says what changed and why, uses four threads at most, and can be paused | next |
 

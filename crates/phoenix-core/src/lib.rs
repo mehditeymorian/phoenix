@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod merge;
 pub mod pack;
 pub mod paths;
+pub mod plugin;
 pub mod rpc;
 pub mod run;
 pub mod secrets;

@@ -45,6 +45,7 @@ pub enum ProjectEvent {
     Notice(String),
     /// The debugger stopped here.
     Paused(PathBuf, u32),
+    Saved(PathBuf),
 }
 
 pub struct DebugState {
@@ -82,6 +83,7 @@ pub struct Project {
     pub memory: u64,
     pub engines: Vec<(String, lsp::Status, u64)>,
     pub agent_pid: Option<u32>,
+    pub plugins: Option<Entity<crate::plugins::Plugins>>,
     pub databases: Option<Entity<crate::database::Databases>>,
     shared: Shared,
     git_refresh: Task<()>,
@@ -174,6 +176,9 @@ impl Project {
                     if let Some(bytes) = agent {
                         engines.push(("Agent".into(), lsp::Status::Ready, bytes));
                     }
+                    if let Some(plugins) = this.plugins.clone() {
+                        engines.extend(plugins.read(cx).processes().into_iter().map(|(name, pid)| (name, lsp::Status::Ready, phoenix_core::usage::memory(pid).unwrap_or(0))));
+                    }
                     if let Some(debug) = &this.debug {
                         engines.push(("Debugger".into(), lsp::Status::Ready, phoenix_core::usage::memory(debug.session.pid).unwrap_or(0)));
                     }
@@ -207,6 +212,7 @@ impl Project {
             memory: 0,
             engines: Vec::new(),
             agent_pid: None,
+            plugins: None,
             databases: None,
             shared: Shared::default(),
             git_refresh: Task::ready(()),
@@ -440,6 +446,7 @@ impl Project {
                 cx.notify();
             }
             BufferEvent::Saved => {
+                cx.emit(ProjectEvent::Saved(path.clone()));
                 self.shared.0.lock().unwrap().unsaved.remove(&relative);
                 if self.servers.is_running(&path)
                     && let Ok(server) = self.servers.server(&path)
@@ -603,6 +610,26 @@ impl Project {
                 self.apply_edit(edit, cx);
             }
         }
+        cx.notify();
+    }
+
+    /// Problems from a plugin replace the ones it reported for the file before.
+    pub fn plugin_problems(&mut self, source: &str, path: &str, items: &[serde_json::Value], cx: &mut Context<Self>) {
+        let path = self.root.clone().unwrap_or_default().join(path);
+        let mut all = self.diagnostics.remove(&path).unwrap_or_default();
+        all.retain(|d| d.source != source);
+        all.extend(items.iter().filter_map(|item| {
+            let line = (item["line"].as_u64()? as u32).saturating_sub(1);
+            let severity = match item["severity"].as_str() { Some("warning") => Severity::Warning, Some("info") => Severity::Info, _ => Severity::Error };
+            Some(Diagnostic { start: Position { line, column: 0 }, end: Position { line, column: 10_000 }, severity, message: item["message"].as_str()?.to_string(), source: source.to_string(), unused: false, raw: serde_json::Value::Null })
+        }));
+        if let Some(buffer) = self.buffer(&path) {
+            buffer.update(cx, |b, cx| b.set_diagnostics(all.clone(), cx));
+        }
+        if !all.is_empty() {
+            self.diagnostics.insert(path, all);
+        }
+        cx.emit(ProjectEvent::Problems);
         cx.notify();
     }
 

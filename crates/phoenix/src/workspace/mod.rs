@@ -4,6 +4,7 @@ mod data;
 mod git;
 pub mod layout;
 mod navigate;
+mod plugin;
 mod view;
 
 use crate::agent::AgentPanel;
@@ -37,6 +38,8 @@ pub enum Tool {
     Problems,
     Git,
     Terminal,
+    /// A window of a plugin, by a number made from its name.
+    Plugin(u32),
 }
 
 impl Tool {
@@ -46,6 +49,7 @@ impl Tool {
             Tool::Project | Tool::Commit => Place::LeftTop,
             Tool::Structure => Place::LeftBottom,
             Tool::Agent | Tool::Database => Place::RightTop,
+            Tool::Plugin(_) => Place::RightBottom,
             _ => Place::BottomLeft,
         }
     }
@@ -164,6 +168,10 @@ pub struct Workspace {
     closed: Vec<PathBuf>,
     data: Entity<crate::database::panel::DatabasePanel>,
     consoles: std::collections::HashMap<String, WeakEntity<crate::database::view::Console>>,
+    pub plugins: Entity<crate::plugins::Plugins>,
+    plugin_panels: std::collections::HashMap<u32, Entity<crate::plugins::PluginPanel>>,
+    /// Told when a popup closes, whatever closed it.
+    on_dismiss: Option<Rc<dyn Fn(&mut App)>>,
     waiting_menu: Option<(Point<Pixels>, Vec<MenuItem>)>,
     shift_down: Option<Instant>,
     shift_tap: Option<Instant>,
@@ -223,6 +231,12 @@ impl Workspace {
             project.update(cx, |p, _| p.databases = Some(databases.clone()));
             databases
         });
+        let plugins = project.read(cx).plugins.clone().unwrap_or_else(|| {
+            let plugins = cx.new(|cx| crate::plugins::Plugins::new(&project, cx));
+            project.update(cx, |p, _| p.plugins = Some(plugins.clone()));
+            plugins
+        });
+        cx.subscribe_in(&plugins, window, Self::on_plugin_event).detach();
         let data = cx.new(|cx| crate::database::panel::DatabasePanel::new(databases, weak.clone(), window, cx));
         let mut tools = Tools::default();
         if has_root {
@@ -259,6 +273,9 @@ impl Workspace {
             closed: Vec::new(),
             data,
             consoles: Default::default(),
+            plugins,
+            plugin_panels: Default::default(),
+            on_dismiss: None,
             waiting_menu: None,
             shift_down: None,
             shift_tap: None,
@@ -745,6 +762,13 @@ impl Workspace {
         if let Some(tab) = self.active_tab() {
             window.focus(&tab.focus(cx), cx);
         }
+        let ids: Vec<u32> = self.plugins.read(cx).panels().map(|p| crate::plugins::panel_id(&p.0)).collect();
+        self.tools.close_plugins(&ids);
+        for id in ids {
+            if self.tools.is_open(Tool::Plugin(id)) {
+                self.show_plugin_panel(id, cx);
+            }
+        }
         if self.tools.is_open(Tool::Git) {
             self.log.update(cx, |l, cx| l.show(None, cx));
         }
@@ -796,6 +820,10 @@ impl Workspace {
     }
 
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(closed) = self.on_dismiss.take() {
+            // After whatever the choice itself does.
+            cx.defer(move |cx| closed(cx));
+        }
         if self.overlay.take().is_some() {
             let focus = self.return_focus.take().or_else(|| self.active_tab().map(|t| t.focus(cx))).unwrap_or(self.focus.clone());
             window.focus(&focus, cx);
@@ -902,6 +930,9 @@ impl Workspace {
     pub fn show_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.tools.show(tool);
         self.save_session(cx);
+        if let Tool::Plugin(id) = tool {
+            self.show_plugin_panel(id, cx);
+        }
         if tool == Tool::Agent {
             self.agent_waiting = false;
         }

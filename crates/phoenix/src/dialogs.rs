@@ -535,6 +535,7 @@ pub enum Page {
     Themes,
     Languages,
     Intelligence,
+    Plugins,
     Agents,
     Keys,
 }
@@ -545,6 +546,7 @@ pub struct SettingsView {
     pub focus: FocusHandle,
     busy: Option<String>,
     editing: Option<ThemeEdit>,
+    address: Option<Entity<Editor>>,
     note: Option<String>,
 }
 
@@ -563,7 +565,7 @@ impl EventEmitter<SettingsEvent> for SettingsView {}
 
 impl SettingsView {
     pub fn new(project: Entity<Project>, page: Page, cx: &mut Context<Self>) -> Self {
-        Self { project, page, focus: cx.focus_handle(), busy: None, editing: None, note: None }
+        Self { project, page, focus: cx.focus_handle(), busy: None, editing: None, address: None, note: None }
     }
 
     fn choice(&self, id: &'static str, options: &[(&'static str, &'static str)], value: &str, cx: &mut Context<Self>, set: fn(&mut Settings, String)) -> Div {
@@ -817,6 +819,158 @@ impl SettingsView {
             .when(count > 0, |d| d.child(div().pt(px(10.)).text_size(px(12.)).text_color(theme.faint).child(format!("Your themes are files in {folder}"))))
     }
 
+    /// Runs something that changes the plugins, then shows the result everywhere.
+    fn change_plugins(&mut self, work: impl FnOnce() -> anyhow::Result<String> + Send + 'static, cx: &mut Context<Self>) {
+        self.note = Some("Working\u{2026}".into());
+        let packs = self.project.read(cx).packs.clone();
+        let job = cx.background_executor().spawn(async move {
+            let note = work()?;
+            // Languages a plugin brings are installed like any other.
+            for (folder, _) in phoenix_core::plugin::enabled() {
+                for pack in std::fs::read_dir(folder.join("packs")).into_iter().flatten().flatten() {
+                    let id = pack.file_name().to_string_lossy().to_string();
+                    if !packs.is_installed(&id) {
+                        packs.install_from(&pack.path())?;
+                    }
+                }
+            }
+            anyhow::Ok(note)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.note = Some(result.unwrap_or_else(|e| format!("{e:#}")));
+                if let Some(plugins) = this.project.read(cx).plugins.clone() {
+                    plugins.update(cx, |p, cx| p.reload(cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn plugins(&self, cx: &mut Context<Self>) -> Div {
+        use phoenix_core::plugin;
+        let theme = Theme::of(cx).clone();
+        let rows = plugin::installed().into_iter().enumerate().map(|(i, (entry, manifest))| {
+            let (path, on) = (entry.path.clone(), entry.enabled);
+            let (name, about, adds, id) = match &manifest {
+                Ok(m) => {
+                    let mut adds = Vec::new();
+                    let count = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+                    if !m.actions.is_empty() { adds.push(count(m.actions.len(), "command")) }
+                    if !m.panels.is_empty() { adds.push(count(m.panels.len(), "window")) }
+                    if !m.snippets.is_empty() { adds.push(count(m.snippets.len(), "snippet")) }
+                    if path.join("themes").is_dir() { adds.push("themes".into()) }
+                    if path.join("packs").is_dir() { adds.push("languages".into()) }
+                    // Said plainly, because it is a program with the user's own rights.
+                    if !m.command.is_empty() { adds.push(format!("runs {}", m.command.join(" "))) }
+                    (format!("{}  {}", m.name, m.version), m.description.clone(), adds.join(", "), m.id.clone())
+                }
+                Err(error) => (path.file_name().unwrap_or_default().to_string_lossy().to_string(), format!("{error:#}"), String::new(), String::new()),
+            };
+            let bad = manifest.is_err();
+            let (toggle, drop, open) = (path.clone(), path.clone(), path.join("plugin.toml"));
+            let log = id.clone();
+            div()
+                .py(px(9.))
+                .flex()
+                .items_center()
+                .gap(px(11.))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(checkbox(("plugin-on", i), on && !bad, cx).on_click(cx.listener(move |this, _, _, cx| {
+                    let path = toggle.clone();
+                    this.change_plugins(move || plugin::set_enabled(&path, !on).map(|_| String::new()), cx)
+                })))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(div().text_size(px(13.)).child(name))
+                        .when(!about.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(if bad { theme.error } else { theme.muted }).child(about)))
+                        .when(!adds.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.faint).child(adds))),
+                )
+                .when(!id.is_empty(), |d| {
+                    d.child(icon_button(("plugin-log", i), "terminal", "Show its last error output", cx).on_click(cx.listener(move |this, _, _, cx| {
+                        let text = plugin::Running::log(&log);
+                        this.note = Some(if text.trim().is_empty() { "It has not written any errors.".into() } else { text.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n") });
+                        cx.notify();
+                    })))
+                })
+                .child(icon_button(("plugin-open", i), "file", "Open plugin.toml", cx).on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::Edit(open.clone())))))
+                .child(icon_button(("plugin-drop", i), "close", "Remove", cx).on_click(cx.listener(move |this, _, _, cx| {
+                    let path = drop.clone();
+                    this.change_plugins(move || plugin::remove(&path).map(|_| "Removed".to_string()), cx)
+                })))
+        });
+        let rows: Vec<_> = rows.collect();
+        let nothing = rows.is_empty();
+        div()
+            .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(theme.muted).child("A plugin's program runs with your own rights, like anything you start from a terminal. Add only what you trust."))
+            .child(
+                div()
+                    .py(px(10.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(button("add-folder", "Add a folder\u{2026}", false, cx).on_click(cx.listener(|_, _, window, cx| {
+                        let paths = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Add".into()) });
+                        cx.spawn_in(window, async move |this, cx| {
+                            let Ok(Ok(Some(paths))) = paths.await else { return };
+                            let _ = this.update(cx, |this, cx| this.change_plugins(move || plugin::add(&paths[0]).map(|m| format!("Added {}", m.name)), cx));
+                        })
+                        .detach();
+                    })))
+                    .child(button("add-git", "Add from Git\u{2026}", false, cx).on_click(cx.listener(|this, _, window, cx| this.ask_address("https://github.com/someone/plugin.git", |this, text, cx| this.change_plugins(move || plugin::add_from_git(&text).map(|m| format!("Added {}", m.name)), cx), window, cx))))
+                    .child(button("new-plugin", "New plugin\u{2026}", false, cx).on_click(cx.listener(|this, _, window, cx| this.ask_address("Its name", |this, text, cx| {
+                        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("PhoenixPlugins");
+                        let made = std::fs::create_dir_all(&home).map_err(anyhow::Error::from).and_then(|_| plugin::create(&home, &text));
+                        match made {
+                            Ok(folder) => {
+                                let main = folder.join("main.py");
+                                this.change_plugins(move || plugin::add(&folder).map(|m| format!("{} is in {}. Change it, then press Reload.", m.name, folder.display())), cx);
+                                crate::open_window(main.parent().map(Into::into), Vec::new(), cx);
+                            }
+                            Err(error) => this.note = Some(format!("{error:#}")),
+                        }
+                        cx.notify();
+                    }, window, cx))))
+                    .child(div().flex_1())
+                    .child(button("reload-plugins", "Reload", false, cx).on_click(cx.listener(|this, _, _, cx| this.change_plugins(|| Ok("Reloaded".into()), cx)))),
+            )
+            .children(self.address.clone().map(|field| div().mb(px(10.)).h(px(30.)).px(px(9.)).flex().items_center().rounded(px(7.)).border_1().border_color(theme.accent).bg(theme.editor).child(field)))
+            .children(self.note.clone().filter(|n| !n.is_empty()).map(|n| div().pb(px(8.)).text_size(px(12.5)).text_color(theme.accent).children(n.lines().map(|l| div().child(l.to_string())).collect::<Vec<_>>())))
+            .children(rows)
+            .when(nothing, |d| d.child(div().py(px(24.)).text_size(px(13.)).text_color(theme.muted).child("No plugins yet. New plugin writes a small working one to start from.")))
+    }
+
+    fn ask_address(&mut self, hint: &str, act: impl Fn(&mut Self, String, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        let field = Editor::field(hint.to_string(), window, cx);
+        cx.subscribe(&field, move |this: &mut Self, field, event, cx| match event {
+            editor::EditorEvent::Confirm => {
+                let text = field.read(cx).text(cx).trim().to_string();
+                this.address = None;
+                if !text.is_empty() {
+                    act(this, text, cx);
+                }
+                cx.notify();
+            }
+            editor::EditorEvent::Cancelled => {
+                this.address = None;
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
+        let focus = field.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        self.address = Some(field);
+        cx.notify();
+    }
+
     fn languages(&self, cx: &mut Context<Self>) -> Div {
         let theme = Theme::of(cx).clone();
         let packs = self.project.read(cx).packs.clone();
@@ -886,6 +1040,7 @@ impl Render for SettingsView {
             (Page::Themes, "palette", "Themes"),
             (Page::Languages, "package", "Languages"),
             (Page::Intelligence, "gauge", "Performance"),
+            (Page::Plugins, "structure", "Plugins"),
             (Page::Agents, "agent", "Agents"),
             (Page::Keys, "keyboard", "Shortcuts"),
         ];
@@ -948,6 +1103,7 @@ impl Render for SettingsView {
                         cx,
                     )),
             ),
+            Page::Plugins => ("Plugins", self.plugins(cx)),
             Page::Agents => (
                 "Agents",
                 div()

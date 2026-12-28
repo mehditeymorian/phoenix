@@ -70,6 +70,10 @@ icons!(
     "warning",
 );
 
+pub fn has_icon(name: &str) -> bool {
+    ICONS.iter().any(|(path, _)| path.strip_prefix("icons/").and_then(|p| p.strip_suffix(".svg")) == Some(name))
+}
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         Ok(ICONS.iter().find(|(name, _)| *name == path).map(|(_, bytes)| Cow::Borrowed(*bytes)))

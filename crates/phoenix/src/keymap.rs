@@ -12,7 +12,7 @@ actions!(
         ShowDiff, Annotate, FileHistory, ProjectTool, CommitTool, StructureTool, FindTool, RunTool, DebugTool, ProblemsTool, GitTool, TerminalTool,
         AgentTool, ToggleBreakpoint, Resume, StepOver, StepInto, StepOut, SplitRight, ToggleTheme, AskAgent, HideTools, LanguagePacks, Engines,
         BiggerText, SmallerText, NewTerminal, SelectInProject, Fetch, MergeBranch, RebaseBranch, Stash, Unstash, ResolveConflicts, CompareWithBranch,
-        CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview, DatabaseTool
+        CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview, DatabaseTool, PluginsPage
     ]
 );
 
@@ -132,6 +132,7 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "File", "Close Tab", CloseTab;
         "File", "Reopen Closed Tab", ReopenTab;
         "File", "Language Packs", LanguagePacks;
+        "File", "Plugins", PluginsPage;
         "File", "Settings", Preferences;
     ]
 }

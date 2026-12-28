@@ -1061,7 +1061,23 @@ impl Editor {
         });
     }
 
-    fn show_completion(&mut self, items: Vec<Completion>, start: usize, cx: &mut Context<Self>) {
+    fn show_completion(&mut self, mut items: Vec<Completion>, start: usize, cx: &mut Context<Self>) {
+        // Snippets apply where a statement could start, not after a dot.
+        if self.mode == Mode::Code && !self.buffer.read(cx).text()[..start].ends_with(['.', ':']) && let Some(snippets) = cx.try_global::<crate::plugins::Snippets>() {
+            let language = self.buffer.read(cx).manifest.as_ref().map(|m| m.id.clone()).unwrap_or_default();
+            items.extend(snippets.0.iter().filter(|s| s.languages.is_empty() || s.languages.contains(&language)).map(|s| Completion {
+                label: s.prefix.clone(),
+                detail: s.title.clone(),
+                kind: 15,
+                filter: s.prefix.clone(),
+                sort: format!("~{}", s.prefix),
+                insert: s.body.clone(),
+                is_snippet: true,
+                replace: None,
+                extra: Vec::new(),
+                raw: serde_json::Value::Null,
+            }));
+        }
         self.completion =
             Some(CompletionMenu { all: items, shown: Vec::new(), selected: 0, start, scroll: UniformListScrollHandle::new() });
         self.filter_completion(cx);

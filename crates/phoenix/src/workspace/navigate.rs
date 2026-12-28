@@ -50,6 +50,7 @@ impl Workspace {
                 _ => (query, None),
             };
             let weak = weak.clone();
+            let host = weak.clone();
             let open = move |path: PathBuf, at: Option<Position>| {
                 let weak = weak.clone();
                 move |window: &mut Window, cx: &mut App| {
@@ -66,6 +67,18 @@ impl Workspace {
                         Some((score, Item { positions, right, ..run }))
                     })
                     .collect();
+                let language = host.upgrade().and_then(|w| Some(w.read(cx).active_editor()?.read(cx).buffer.read(cx).manifest.as_ref()?.id.clone()));
+                let own: Vec<_> = host.upgrade().map(|w| w.read(cx).plugins.read(cx).list.iter().flat_map(|(_, m)| m.actions.iter().map(move |a| (m.id.clone(), m.name.clone(), a.clone()))).collect()).unwrap_or_default();
+                for (id, plugin, command) in own {
+                    if !command.languages.is_empty() && !language.as_ref().is_some_and(|l| command.languages.contains(l)) {
+                        continue;
+                    }
+                    let Some((score, positions)) = phoenix_core::fuzzy::matches(&query, &command.title) else { continue };
+                    let action = crate::plugins::PluginCommand { name: format!("{id}/{}", command.id) };
+                    let right = crate::dialogs::shortcut(&action, cx).unwrap_or_default();
+                    let run = item(glyph("package"), command.title, plugin, move |window, cx| window.dispatch_action(Box::new(action.clone()), cx));
+                    found.push((score, Item { positions, right, ..run }));
+                }
                 found.sort_by_key(|f| std::cmp::Reverse(f.0));
                 found.truncate(if tab == 0 { 4 } else { 200 });
                 found.into_iter().map(|f| f.1).collect()
