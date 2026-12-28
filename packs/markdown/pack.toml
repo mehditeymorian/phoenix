@@ -1,0 +1,9 @@
+id = "markdown"
+name = "Markdown"
+version = "0.1.0"
+grammar = "markdown"
+extensions = ["md", "markdown", "mdx"]
+filenames = []
+badge = "MD"
+color = "#6E8CB0"
+indent = 2

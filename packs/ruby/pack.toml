@@ -1,0 +1,15 @@
+id = "ruby"
+name = "Ruby"
+version = "0.1.0"
+grammar = "ruby"
+extensions = ["rb", "rake", "gemspec"]
+filenames = ["Gemfile", "Rakefile"]
+badge = "RB"
+color = "#C2453C"
+line_comment = "#"
+indent = 2
+
+[server]
+command = "ruby-lsp"
+install = "gem install ruby-lsp"
+roots = ["Gemfile"]

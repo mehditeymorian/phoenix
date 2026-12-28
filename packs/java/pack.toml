@@ -1,0 +1,15 @@
+id = "java"
+name = "Java"
+version = "0.1.0"
+grammar = "java"
+extensions = ["java"]
+filenames = []
+badge = "JA"
+color = "#C9743B"
+line_comment = "//"
+block_comment = ["/*", "*/"]
+
+[server]
+command = "jdtls"
+install = "brew install jdtls"
+roots = ["pom.xml", "build.gradle", "build.gradle.kts"]

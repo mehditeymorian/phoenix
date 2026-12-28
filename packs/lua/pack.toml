@@ -1,0 +1,9 @@
+id = "lua"
+name = "Lua"
+version = "0.1.0"
+grammar = "lua"
+extensions = ["lua"]
+filenames = []
+badge = "LU"
+color = "#5B6FC0"
+line_comment = "--"

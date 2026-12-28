@@ -1,0 +1,15 @@
+id = "swift"
+name = "Swift"
+version = "0.1.0"
+grammar = "swift"
+extensions = ["swift"]
+filenames = []
+badge = "SW"
+color = "#E0703F"
+line_comment = "//"
+block_comment = ["/*", "*/"]
+
+[server]
+command = "sourcekit-lsp"
+install = "xcode-select --install"
+roots = ["Package.swift"]

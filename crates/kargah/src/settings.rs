@@ -1,0 +1,97 @@
+//! Settings live in one small TOML file. The settings window edits the same file people can edit by hand.
+use gpui::{App, Global};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// `system`, `light` or `dark`.
+    pub theme: String,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub format_on_save: bool,
+    pub inlay_hints: bool,
+    /// `on-demand` starts a language server at the first edit or semantic request, `always` when a file
+    /// opens, `off` never.
+    pub language_servers: String,
+    /// Minutes without use before a language server is stopped.
+    pub idle_minutes: u64,
+    /// The agent the panel starts with.
+    pub agent: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<CustomAgent>,
+}
+
+/// Any program that speaks the Agent Client Protocol.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomAgent {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "system".into(),
+            font_size: 13.0,
+            line_height: 1.6,
+            format_on_save: true,
+            inlay_hints: true,
+            language_servers: "on-demand".into(),
+            idle_minutes: 10,
+            agent: String::new(),
+            agents: Vec::new(),
+        }
+    }
+}
+
+impl Global for Settings {}
+
+impl Settings {
+    pub fn path() -> PathBuf {
+        kargah_core::paths::config_dir().join("settings.toml")
+    }
+
+    pub fn load() -> Self {
+        let Ok(text) = std::fs::read_to_string(Self::path()) else { return Self::default() };
+        toml::from_str(&text).unwrap_or_else(|error| {
+            log::warn!("settings.toml: {error}");
+            Self::default()
+        })
+    }
+
+    pub fn of(cx: &App) -> &Settings {
+        cx.global::<Settings>()
+    }
+
+    pub fn change(cx: &mut App, change: impl FnOnce(&mut Settings)) {
+        let mut settings = cx.global::<Settings>().clone();
+        change(&mut settings);
+        let text = toml::to_string_pretty(&settings).unwrap_or_default();
+        let path = Self::path();
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        if let Err(error) = std::fs::write(path, text) {
+            log::error!("saving settings: {error}");
+        }
+        cx.set_global(settings);
+    }
+}
+
+/// Recently opened projects, newest first.
+pub fn recent_projects() -> Vec<PathBuf> {
+    let text = std::fs::read_to_string(kargah_core::paths::config_dir().join("recent")).unwrap_or_default();
+    text.lines().map(PathBuf::from).filter(|p| p.is_dir()).collect()
+}
+
+pub fn remember_project(root: &std::path::Path) {
+    let mut list = recent_projects();
+    list.retain(|p| p != root);
+    list.insert(0, root.to_path_buf());
+    list.truncate(20);
+    let text: Vec<String> = list.iter().map(|p| p.to_string_lossy().to_string()).collect();
+    let _ = std::fs::create_dir_all(kargah_core::paths::config_dir());
+    let _ = std::fs::write(kargah_core::paths::config_dir().join("recent"), text.join("\n"));
+}

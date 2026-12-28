@@ -1,0 +1,11 @@
+id = "gomod"
+name = "Go modules"
+version = "0.1.0"
+grammar = "gomod"
+extensions = ["mod"]
+filenames = ["go.mod"]
+badge = "GM"
+color = "#00ADD8"
+line_comment = "//"
+server_of = "go"
+language_id = "go.mod"

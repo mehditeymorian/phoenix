@@ -1,0 +1,22 @@
+id = "typescript"
+name = "TypeScript"
+version = "0.1.0"
+grammar = "typescript"
+extensions = ["ts", "mts", "cts"]
+filenames = []
+badge = "TS"
+color = "#3B82D0"
+line_comment = "//"
+block_comment = ["/*", "*/"]
+indent = 2
+
+[[run]]
+kind = "test"
+label = "{name}"
+command = "npx vitest run {file} -t '{name}'"
+
+[server]
+command = "typescript-language-server"
+args = ["--stdio"]
+install = "npm install -g typescript typescript-language-server"
+roots = ["tsconfig.json", "package.json"]

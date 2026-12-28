@@ -1,0 +1,11 @@
+id = "cpp"
+name = "C++"
+version = "0.1.0"
+grammar = "cpp"
+extensions = ["cpp", "cc", "cxx", "hpp", "hh", "hxx", "mm"]
+filenames = []
+badge = "C+"
+color = "#6C8EBF"
+server_of = "c"
+line_comment = "//"
+block_comment = ["/*", "*/"]

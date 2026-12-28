@@ -1,0 +1,15 @@
+id = "terraform"
+name = "Terraform"
+version = "0.1.0"
+grammar = "hcl"
+extensions = ["tf", "tfvars", "hcl"]
+filenames = []
+badge = "TF"
+color = "#7B61C9"
+line_comment = "#"
+indent = 2
+
+[server]
+command = "terraform-ls"
+args = ["serve"]
+install = "brew install hashicorp/tap/terraform-ls"

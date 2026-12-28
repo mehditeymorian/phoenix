@@ -1,0 +1,9 @@
+id = "toml"
+name = "TOML"
+version = "0.1.0"
+grammar = "toml"
+extensions = ["toml"]
+filenames = ["Cargo.lock"]
+badge = "TM"
+color = "#9C6B4E"
+line_comment = "#"

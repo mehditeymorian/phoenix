@@ -1,0 +1,18 @@
+id = "tsx"
+name = "TypeScript JSX"
+version = "0.1.0"
+grammar = "tsx"
+extensions = ["tsx"]
+filenames = []
+badge = "TX"
+color = "#3B82D0"
+language_id = "typescriptreact"
+server_of = "typescript"
+line_comment = "//"
+block_comment = ["/*", "*/"]
+indent = 2
+
+[[run]]
+kind = "test"
+label = "{name}"
+command = "npx vitest run {file} -t '{name}'"

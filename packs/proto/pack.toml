@@ -1,0 +1,10 @@
+id = "proto"
+name = "Protocol Buffers"
+version = "0.1.0"
+grammar = "proto"
+extensions = ["proto"]
+filenames = []
+badge = "PB"
+color = "#5E9C76"
+line_comment = "//"
+indent = 2

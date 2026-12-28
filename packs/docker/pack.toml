@@ -1,0 +1,10 @@
+id = "docker"
+name = "Dockerfile"
+version = "0.1.0"
+grammar = "containerfile"
+extensions = ["dockerfile"]
+filenames = ["Dockerfile", "Containerfile"]
+badge = "DK"
+color = "#4A90C2"
+line_comment = "#"
+language_id = "dockerfile"

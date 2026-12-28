@@ -1,0 +1,48 @@
+id = "go"
+name = "Go"
+version = "0.1.0"
+grammar = "go"
+extensions = ["go"]
+filenames = []
+badge = "GO"
+color = "#00ADD8"
+line_comment = "//"
+block_comment = ["/*", "*/"]
+indent = 4
+hard_tabs = true
+
+[server]
+command = "gopls"
+install = "go install golang.org/x/tools/gopls@latest"
+roots = ["go.work", "go.mod"]
+
+[server.settings]
+semanticTokens = false
+usePlaceholders = true
+staticcheck = false
+hints = { parameterNames = true, constantValues = true }
+
+[debugger]
+command = "dlv"
+args = ["dap", "--listen=127.0.0.1:{port}"]
+install = "go install github.com/go-delve/delve/cmd/dlv@latest"
+transport = "tcp"
+
+[debugger.launch]
+main = { mode = "debug", program = "{dir}", cwd = "{root}" }
+test = { mode = "test", program = "{dir}", args = ["-test.run", "^{name}$", "-test.v"] }
+
+[[run]]
+kind = "main"
+label = "go run {dir_name}"
+command = "go run {rel_dir}"
+
+[[run]]
+kind = "test"
+label = "{name}"
+command = "go test -v -run '^{name}$' {rel_dir}"
+
+[[run]]
+kind = "bench"
+label = "{name}"
+command = "go test -run '^$' -bench '^{name}$' -benchmem {rel_dir}"

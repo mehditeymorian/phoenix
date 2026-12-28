@@ -1,0 +1,28 @@
+id = "javascript"
+name = "JavaScript"
+version = "0.1.0"
+grammar = "javascript"
+extensions = ["js", "mjs", "cjs", "jsx"]
+filenames = []
+badge = "JS"
+color = "#D9B23A"
+line_comment = "//"
+block_comment = ["/*", "*/"]
+indent = 2
+
+[[run]]
+kind = "test"
+label = "{name}"
+command = "npx vitest run {file} -t '{name}'"
+
+[server]
+command = "typescript-language-server"
+args = ["--stdio"]
+install = "npm install -g typescript typescript-language-server"
+roots = ["tsconfig.json", "package.json"]
+
+[[tasks]]
+file = "package.json"
+keys = "scripts"
+label = "npm run {name}"
+command = "npm run {name}"

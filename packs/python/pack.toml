@@ -1,0 +1,36 @@
+id = "python"
+name = "Python"
+version = "0.1.0"
+grammar = "python"
+extensions = ["py", "pyi", "pyw"]
+filenames = []
+badge = "PY"
+color = "#4B8BBE"
+line_comment = "#"
+
+[server]
+command = "pyright-langserver"
+args = ["--stdio"]
+install = "npm install -g pyright"
+roots = ["pyproject.toml", "setup.py", "requirements.txt"]
+
+[server.settings]
+python = { analysis = { diagnosticMode = "openFilesOnly" } }
+
+[debugger]
+command = "python3"
+args = ["-m", "debugpy.adapter"]
+install = "python3 -m pip install debugpy"
+
+[debugger.launch]
+main = { type = "python", request = "launch", program = "{file}", cwd = "{root}", console = "internalConsole" }
+
+[[run]]
+kind = "main"
+label = "{file_name}"
+command = "python3 {file}"
+
+[[run]]
+kind = "test"
+label = "{name}"
+command = "python3 -m pytest {file} -k '{name}'"

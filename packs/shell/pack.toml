@@ -1,0 +1,16 @@
+id = "shell"
+name = "Shell"
+version = "0.1.0"
+grammar = "bash"
+extensions = ["sh", "bash", "zsh"]
+filenames = [".bashrc", ".zshrc", ".profile"]
+badge = "$_"
+color = "#6BA368"
+line_comment = "#"
+language_id = "shellscript"
+
+[[tasks]]
+file = "Makefile"
+pattern = '^([A-Za-z0-9][A-Za-z0-9_.-]*):(?:[^=]|$)'
+label = "make {name}"
+command = "make {name}"

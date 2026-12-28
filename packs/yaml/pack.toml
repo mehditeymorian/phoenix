@@ -1,0 +1,10 @@
+id = "yaml"
+name = "YAML"
+version = "0.1.0"
+grammar = "yaml"
+extensions = ["yaml", "yml"]
+filenames = []
+badge = "YM"
+color = "#C75450"
+line_comment = "#"
+indent = 2

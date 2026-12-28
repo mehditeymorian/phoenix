@@ -1,0 +1,29 @@
+id = "rust"
+name = "Rust"
+version = "0.1.0"
+grammar = "rust"
+extensions = ["rs"]
+filenames = []
+badge = "RS"
+color = "#D7855F"
+line_comment = "//"
+block_comment = ["/*", "*/"]
+
+[server]
+command = "rust-analyzer"
+install = "rustup component add rust-analyzer"
+roots = ["Cargo.toml"]
+
+[server.settings]
+cachePriming = { enable = false }
+checkOnSave = true
+
+[[run]]
+kind = "main"
+label = "cargo run"
+command = "cargo run"
+
+[[run]]
+kind = "test"
+label = "{name}"
+command = "cargo test {name}"

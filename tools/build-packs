@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Compiles every grammar in packs/grammars.txt into a small library beside its queries.
+
+    tools/build-packs OUT            for this machine
+    tools/build-packs OUT --macos    for Apple silicon, from any system (needs zig)
+"""
+import io, os, shutil, subprocess, sys, tarfile, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+out = os.path.abspath(sys.argv[1])
+cross = "--macos" in sys.argv
+mac = cross or sys.platform == "darwin"
+cache = os.environ.get("KARGAH_GRAMMARS", os.path.expanduser("~/.cache/kargah-grammars"))
+os.makedirs(cache, exist_ok=True)
+
+
+def build(line):
+    pack, crate, version, source = line.split()
+    folder = f"{cache}/{crate}-{version}"
+    if not os.path.isdir(folder):
+        url = f"https://static.crates.io/crates/{crate}/{crate}-{version}.crate"
+        request = urllib.request.Request(url, headers={"User-Agent": "kargah-build"})
+        with urllib.request.urlopen(request) as response:
+            tarfile.open(fileobj=io.BytesIO(response.read())).extractall(cache, filter="data")
+    target = f"{out}/{pack}"
+    shutil.rmtree(target, ignore_errors=True)
+    shutil.copytree(f"{root}/packs/{pack}", target)
+    src = f"{folder}/{source}"
+    files = [f"{src}/{name}" for name in ("parser.c", "scanner.c") if os.path.exists(f"{src}/{name}")]
+    library = f"{target}/grammar.{'dylib' if mac else 'so'}"
+    flags = ["-O2", "-fPIC", "-std=c11", "-w", "-fno-sanitize=undefined", f"-I{src}"] if cross else ["-O2", "-fPIC", "-std=c11", "-w", f"-I{src}"]
+    if cross:
+        zig = os.environ.get("KARGAH_ZIG", "zig")
+        command = [zig, "cc", "-target", "aarch64-macos.13.0", "-dynamiclib", "-s", "-install_name", "@rpath/grammar.dylib"]
+    else:
+        command = [os.environ.get("CC", "cc"), "-dynamiclib" if mac else "-shared"] + ([] if mac else ["-s"])
+    subprocess.run(command + flags + files + ["-o", library], check=True)
+    for license in ("LICENSE", "LICENSE.md"):
+        if os.path.exists(f"{folder}/{license}"):
+            shutil.copy(f"{folder}/{license}", f"{target}/GRAMMAR-LICENSE")
+    return f"{pack:12} {os.path.getsize(library) // 1024:6} KB"
+
+
+lines = [l for l in open(f"{root}/packs/grammars.txt") if l.strip() and not l.startswith("#")]
+with ThreadPoolExecutor(3) as pool:
+    for result in pool.map(build, lines):
+        print(result)

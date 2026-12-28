@@ -1,0 +1,10 @@
+id = "sql"
+name = "SQL"
+version = "0.1.0"
+grammar = "sql"
+extensions = ["sql"]
+filenames = []
+badge = "SQ"
+color = "#B0884A"
+line_comment = "--"
+block_comment = ["/*", "*/"]

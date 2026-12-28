@@ -1,0 +1,14 @@
+id = "zig"
+name = "Zig"
+version = "0.1.0"
+grammar = "zig"
+extensions = ["zig"]
+filenames = []
+badge = "ZG"
+color = "#E09A3E"
+line_comment = "//"
+
+[server]
+command = "zls"
+install = "brew install zls"
+roots = ["build.zig"]

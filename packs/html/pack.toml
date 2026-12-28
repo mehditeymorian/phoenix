@@ -1,0 +1,10 @@
+id = "html"
+name = "HTML"
+version = "0.1.0"
+grammar = "html"
+extensions = ["html", "htm"]
+filenames = []
+badge = "<>"
+color = "#D4714B"
+block_comment = ["<!--", "-->"]
+indent = 2

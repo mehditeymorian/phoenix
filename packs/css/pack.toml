@@ -1,0 +1,10 @@
+id = "css"
+name = "CSS"
+version = "0.1.0"
+grammar = "css"
+extensions = ["css"]
+filenames = []
+badge = "#"
+color = "#7C6BC4"
+block_comment = ["/*", "*/"]
+indent = 2

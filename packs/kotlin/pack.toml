@@ -1,0 +1,10 @@
+id = "kotlin"
+name = "Kotlin"
+version = "0.1.0"
+grammar = "kotlin"
+extensions = ["kt", "kts"]
+filenames = []
+badge = "KT"
+color = "#9A6BD0"
+line_comment = "//"
+block_comment = ["/*", "*/"]

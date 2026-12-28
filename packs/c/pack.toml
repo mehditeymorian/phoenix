@@ -1,0 +1,16 @@
+id = "c"
+name = "C"
+version = "0.1.0"
+grammar = "c"
+extensions = ["c", "h"]
+filenames = []
+badge = "C"
+color = "#6C8EBF"
+line_comment = "//"
+block_comment = ["/*", "*/"]
+
+[server]
+command = "clangd"
+args = ["--background-index=false"]
+install = "xcode-select --install"
+roots = ["compile_commands.json"]

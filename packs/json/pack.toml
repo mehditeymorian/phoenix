@@ -1,0 +1,9 @@
+id = "json"
+name = "JSON"
+version = "0.1.0"
+grammar = "json"
+extensions = ["json", "jsonc", "webmanifest"]
+filenames = []
+badge = "{}"
+color = "#B08D57"
+indent = 2
