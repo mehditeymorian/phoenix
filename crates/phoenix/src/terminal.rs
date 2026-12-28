@@ -414,7 +414,7 @@ impl Element for Screen {
                 let (mut fg, mut bg) = (color(item.cell.fg, &theme, true), color(item.cell.bg, &theme, false));
                 if flags.contains(Flags::INVERSE) {
                     (fg, bg) = (bg, fg);
-                    if bg == theme.island {
+                    if bg == theme.panel {
                         bg = theme.text;
                     }
                 }
@@ -422,7 +422,7 @@ impl Element for Screen {
                     fg = fg.opacity(0.65);
                 }
                 let at = Bounds::new(point(bounds.left() + cell.width * item.point.column.0 as f32, bounds.top() + cell.height * line as f32), *cell);
-                if bg != theme.island {
+                if bg != theme.panel {
                     fills.push((at, bg));
                 }
                 if selection.is_some_and(|s| s.contains(item.point)) {
@@ -482,9 +482,9 @@ fn color(value: Color, theme: &Theme, foreground: bool) -> Hsla {
     };
     match value {
         Color::Named(NamedColor::Foreground | NamedColor::BrightForeground) => theme.text,
-        Color::Named(NamedColor::Background) => theme.island,
+        Color::Named(NamedColor::Background) => theme.panel,
         Color::Named(name) if (name as usize) < 16 => theme.ansi[name as usize],
-        Color::Named(_) => if foreground { theme.text } else { theme.island },
+        Color::Named(_) => if foreground { theme.text } else { theme.panel },
         Color::Indexed(i) => indexed(i),
         Color::Spec(c) => rgb((c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32).into(),
     }

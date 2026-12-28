@@ -14,7 +14,7 @@ The Metal shaders are compiled when the app starts (`runtime_shaders`). That avo
 
 ## The index
 
-IntelliJ keeps [file-based and stub indexes](https://plugins.jetbrains.com/docs/intellij/indexing-and-psi-stubs.html), and most features wait in "dumb mode" until they are complete. Phoenix takes the idea and drops the waiting: shards are published one by one, and every query works on what exists.
+Many tools make you wait until their index is complete. Here shards are published one by one, and every query works on what exists.
 
 - A shard holds up to 4,000 files or 8 MB of source: sorted paths, declarations, and trigram posting lists. It is written once and memory-mapped.
 - A changed file goes into a new shard and its old entry is marked dead. Shards that are mostly dead, or many small ones, are merged.

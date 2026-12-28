@@ -37,9 +37,6 @@ def build(line):
         command = [os.environ.get("CC", "cc")]
         command += ["-dynamiclib", "-arch", "arm64", "-mmacosx-version-min=13.0", "-install_name", "@rpath/grammar.dylib"] if mac else ["-shared", "-s"]
     subprocess.run(command + flags + files + ["-o", library], check=True)
-    for license in ("LICENSE", "LICENSE.md"):
-        if os.path.exists(f"{folder}/{license}"):
-            shutil.copy(f"{folder}/{license}", f"{target}/GRAMMAR-LICENSE")
     return f"{pack:12} {os.path.getsize(library) // 1024:6} KB"
 
 

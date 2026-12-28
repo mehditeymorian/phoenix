@@ -297,6 +297,9 @@ impl Workspace {
     pub fn all_tools(&self, cx: &App) -> Vec<(Tool, SharedString, SharedString)> {
         let own = super::view::STRIPES.iter().map(|(t, icon, name)| (*t, SharedString::from(*icon), SharedString::from(*name)));
         let icon = |name: &str| if crate::assets::has_icon(name) { name.to_string() } else { "package".to_string() };
-        own.chain(self.plugins.read(cx).panels().map(|(key, p)| (Tool::Plugin(panel_id(&key)), icon(&p.icon).into(), p.title.clone().into()))).collect()
+        let mut all: Vec<_> = own.chain(self.plugins.read(cx).panels().map(|(key, p)| (Tool::Plugin(panel_id(&key)), icon(&p.icon).into(), p.title.clone().into()))).collect();
+        let usual: Vec<Tool> = all.iter().map(|t: &(Tool, SharedString, SharedString)| t.0).collect();
+        all.sort_by_key(|t| self.tools.rank(t.0, usual.iter().position(|u| *u == t.0).unwrap_or(0)));
+        all
     }
 }

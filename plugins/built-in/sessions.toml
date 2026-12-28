@@ -1,7 +1,6 @@
 id = "sessions"
 name = "Agent Sessions"
 description = "What Claude Code, Codex and Gemini CLI did in this project: what was asked, what was answered, and which files were written. Go on with any of them."
-like = "Claude Code and Codex plugins"
 command = ["phoenix", "plugin", "sessions"]
 
 [[commands]]
@@ -11,4 +10,4 @@ title = "Agent Sessions"
 [[panels]]
 id = "sessions"
 title = "Agent Sessions"
-icon = "history"
+icon = "sessions"

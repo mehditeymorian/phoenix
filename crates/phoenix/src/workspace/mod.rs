@@ -146,6 +146,15 @@ pub enum Overlay {
     Connect(Entity<crate::database::connect::Connect>),
     Prompt(Prompt),
     Menu(Point<Pixels>, Vec<MenuItem>),
+    /// What uses memory, above the status bar.
+    Memory,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Held {
+    Left,
+    Bar,
+    Right,
 }
 
 pub struct Workspace {
@@ -160,6 +169,11 @@ pub struct Workspace {
     pub shell: Option<WeakEntity<crate::shell::Shell>>,
     /// In front of its window. The others keep still: no focus, no popups.
     pub shown: bool,
+    /// Which numbers show while the key for them is held.
+    pub held: Option<Held>,
+    holding: Task<()>,
+    /// The key is held for another shortcut, so it shows nothing until it is let go.
+    spoiled: bool,
     /// Something happened here while another project was in front.
     pub calls: bool,
     session_timer: Task<()>,
@@ -238,6 +252,15 @@ impl Workspace {
         cx.defer(move |cx| {
             let _ = own.update(cx, |this, cx| this.begin_features(cx));
         });
+        // Any other key means that Command is held for a shortcut, not for the numbers.
+        cx.observe_keystrokes(|this, event, _, cx| {
+            let key = &event.keystroke;
+            if !key.is_modifier_key() && !(key.key.len() == 1 && "0123456789!@#$%^&*()".contains(&key.key)) {
+                this.spoiled = true;
+                this.let_go(cx);
+            }
+        })
+        .detach();
         // For the test on a Mac: what each key press was taken for.
         if std::env::var_os("PHOENIX_KEYS").is_some() {
             cx.observe_keystrokes(|this, event, _, _| if this.shown { log::info!("keys {} -> {}", event.keystroke.unparse(crate::keymap::system()), event.action.as_ref().map_or("text", |a| a.name())) }).detach();
@@ -275,6 +298,8 @@ impl Workspace {
             } else {
                 this.save_everything(cx);
                 this.save_session(cx);
+                // Going to another app with the key down.
+                this.let_go(cx);
             }
         })
         .detach();
@@ -322,6 +347,9 @@ impl Workspace {
             shell: None,
             shown: true,
             calls: false,
+            held: None,
+            holding: Task::ready(()),
+            spoiled: false,
             session_timer: Task::ready(()),
             terminals: Vec::new(),
             terminal: 0,
@@ -939,7 +967,7 @@ impl Workspace {
         if self.overlay.is_none() {
             self.return_focus = window.focused(cx);
         }
-        crate::ui::MENU_OPEN.store(matches!(overlay, Overlay::Menu(..)), std::sync::atomic::Ordering::Relaxed);
+        crate::ui::MENU_OPEN.store(matches!(overlay, Overlay::Menu(..) | Overlay::Memory), std::sync::atomic::Ordering::Relaxed);
         self.overlay = Some((overlay, subscriptions));
         window.focus(&focus, cx);
         cx.notify();

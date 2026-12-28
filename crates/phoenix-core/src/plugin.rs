@@ -52,11 +52,6 @@ pub struct Manifest {
     /// Abilities of the editor itself that it switches on: `vim`, `rainbow`, `log`, `line-blame`, `auto-fetch`.
     #[serde(default)]
     pub features: Vec<String>,
-    /// For the plugins that come with Phoenix: what people know it as elsewhere, and what that costs there.
-    #[serde(default)]
-    pub like: String,
-    #[serde(default)]
-    pub paid: String,
 }
 
 fn one() -> u32 {
@@ -256,7 +251,7 @@ pub fn create(folder: &Path, name: &str) -> Result<PathBuf> {
     let quoted = serde_json::to_string(name)?;
     std::fs::write(folder.join("plugin.toml"), format!("id = \"{id}\"\nname = {quoted}\nversion = \"0.1.0\"\ndescription = \"\"\napi = {API}\ncommand = [\"python3\", \"main.py\"]\n\n[[commands]]\nid = \"count\"\ntitle = \"Count Words\"\n\n[[panels]]\nid = \"main\"\ntitle = {quoted}\nicon = \"bulb\"\n"))?;
     std::fs::write(folder.join("phoenix_plugin.py"), KIT)?;
-    std::fs::write(folder.join("main.py"), "from phoenix_plugin import app, ui\n\ncounts = []\n\n\n@app.command(\"count\")\ndef count(context):\n    text = context[\"selection\"] or app.text()\n    counts.append((context[\"path\"], len(text.split())))\n    app.message(f\"{counts[-1][1]} words\")\n    app.refresh(\"main\")\n\n\n@app.panel(\"main\")\ndef main():\n    if not counts:\n        return ui.text(\"Run Count Words from Search Everywhere.\")\n    return ui.column(*[ui.row(path, detail=str(n), action=\"open\", value=path) for path, n in counts])\n\n\n@app.action(\"open\")\ndef open_file(path):\n    app.open(path)\n\n\napp.run()\n")?;
+    std::fs::write(folder.join("main.py"), "from phoenix_plugin import app, ui\n\ncounts = []\n\n\n@app.command(\"count\")\ndef count(context):\n    text = context[\"selection\"] or app.text()\n    counts.append((context[\"path\"], len(text.split())))\n    app.message(f\"{counts[-1][1]} words\")\n    app.refresh(\"main\")\n\n\n@app.panel(\"main\")\ndef main():\n    if not counts:\n        return ui.text(\"Run Count Words from Find Anything.\")\n    return ui.column(*[ui.row(path, detail=str(n), action=\"open\", value=path) for path, n in counts])\n\n\n@app.action(\"open\")\ndef open_file(path):\n    app.open(path)\n\n\napp.run()\n")?;
     Ok(folder)
 }
 
@@ -359,7 +354,7 @@ mod tests {
         assert_eq!(all.len(), BUILT_IN.len());
         for (path, m) in all {
             assert_eq!(inside(&path), Some(m.id.as_str()));
-            assert!(!m.description.is_empty() && !m.like.is_empty() && m.command.is_empty() != m.features.is_empty(), "{}", m.id);
+            assert!(!m.description.is_empty() && m.command.is_empty() != m.features.is_empty(), "{}", m.id);
             assert_eq!(m.offer.is_empty(), m.files.is_empty(), "{}", m.id);
             assert!(m.command.is_empty() || m.command == ["phoenix", "plugin", &m.id]);
         }

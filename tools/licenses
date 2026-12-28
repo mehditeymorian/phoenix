@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Writes the licences of everything Phoenix contains into one file, which goes into the app.
+
+    tools/licenses OUT.txt
+
+Reads what cargo has downloaded, so run it after a build. Fails when a part has a licence that is not in ALLOWED,
+because each new kind needs a person to read it once.
+"""
+import json, os, re, subprocess, sys
+from collections import OrderedDict
+
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ALLOWED = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "Unlicense", "CC0-1.0", "0BSD", "BSL-1.0", "MPL-2.0", "LLVM-exception"}
+MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."""
+
+
+def read(path):
+    with open(path, encoding="utf-8", errors="replace") as file:
+        return file.read().strip()
+
+
+command = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "aarch64-apple-darwin"]
+packages = json.loads(subprocess.run(command, cwd=root, check=True, capture_output=True, text=True).stdout)["packages"]
+apache = read(f"{root}/LICENSE")
+texts = OrderedDict()
+
+
+def add(name, text):
+    # The same text once, whatever its line breaks.
+    key = re.sub(r"\s+", " ", text)
+    texts.setdefault(key, (text, []))[1].append(name)
+
+
+strange = []
+for p in sorted(packages, key=lambda p: (p["name"], p["version"])):
+    if not p["source"]:
+        continue
+    terms = p["license"] or ""
+    unknown = {t for t in re.findall(r"[A-Za-z0-9][\w.-]*", terms) if t not in ("OR", "AND", "WITH")} - ALLOWED
+    if unknown or not terms:
+        strange.append(f"{p['name']}: {terms or 'no licence given'}")
+    name = f"{p['name']} {p['version']} ({terms}) {p['repository'] or ''}".strip()
+    folder = os.path.dirname(p["manifest_path"])
+    files = sorted(f for f in os.listdir(folder) if re.match(r"(licen[sc]e|copying|notice|copyright)", f, re.I) and os.path.isfile(f"{folder}/{f}"))
+    if files:
+        for f in files:
+            add(name, read(f"{folder}/{f}"))
+    elif "Apache-2.0" in terms:
+        add(name, apache)
+    elif "MIT" in terms:
+        add(name, f"Copyright (c) {', '.join(p['authors']) or 'the ' + p['name'] + ' authors'}\n\n{MIT}")
+    else:
+        strange.append(f"{p['name']}: {terms}, without a text")
+if strange:
+    sys.exit("These need a look before a release:\n  " + "\n  ".join(strange))
+
+for line in open(f"{root}/packs/grammars.txt"):
+    if line.strip() and not line.startswith("#"):
+        pack = line.split()[0]
+        add(f"Language pack: {pack}", read(f"{root}/packs/{pack}/LICENSE"))
+assets = f"{root}/crates/phoenix/assets"
+add("Font: Inter", read(f"{assets}/fonts/Inter-LICENSE.txt"))
+add("Font: JetBrains Mono", read(f"{assets}/fonts/JetBrainsMono-OFL.txt"))
+add("Icons: Lucide", read(f"{assets}/icons/LICENSE"))
+
+rule = "=" * 100
+with open(sys.argv[1], "w", encoding="utf-8") as out:
+    out.write("Phoenix contains the work of many people. These are the parts and the terms they are given under.\n")
+    out.write("Phoenix itself is under the Apache License 2.0. The source of every part is at the address beside its name.\n")
+    for text, names in texts.values():
+        out.write(f"\n{rule}\n" + "\n".join(names) + f"\n{'-' * 100}\n\n{text}\n")
+print(f"{sum(len(t[1]) for t in texts.values())} notices, {len(texts)} different texts, {os.path.getsize(sys.argv[1]) // 1024} KB")

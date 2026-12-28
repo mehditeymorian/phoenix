@@ -1,4 +1,4 @@
-//! One popup for every "type to choose" moment: Search Everywhere, recent files, file structure,
+//! One popup for every "type to choose" moment: Find Anything, recent files, file structure,
 //! branches, quick fixes, run configurations.
 use crate::assets::CODE_FONT;
 use crate::editor::{self, Editor, EditorEvent};

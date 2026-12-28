@@ -50,6 +50,8 @@ impl Place {
 pub struct Tools {
     /// Only tools the user moved.
     moved: BTreeMap<Tool, Place>,
+    /// Tools in the order the user gave them. Those not in it follow in their usual order.
+    order: Vec<Tool>,
     open: BTreeMap<Place, Tool>,
     pub left: f32,
     pub right: f32,
@@ -64,13 +66,29 @@ pub struct Tools {
 
 impl Default for Tools {
     fn default() -> Self {
-        Self { moved: BTreeMap::new(), open: BTreeMap::new(), left: 270., right: 380., bottom: 270., share: [0.5; 3], wide: false, hidden: BTreeMap::new() }
+        Self { moved: BTreeMap::new(), order: Vec::new(), open: BTreeMap::new(), left: 270., right: 380., bottom: 270., share: [0.5; 3], wide: false, hidden: BTreeMap::new() }
     }
 }
 
 impl Tools {
     pub fn place(&self, tool: Tool) -> Place {
         self.moved.get(&tool).copied().unwrap_or(tool.home())
+    }
+    /// Where a tool stands among the others, given its usual position.
+    pub fn rank(&self, tool: Tool, usual: usize) -> (usize, usize) {
+        (self.order.iter().position(|t| *t == tool).unwrap_or(usize::MAX), usual)
+    }
+    /// Moves a tool one step in its group. `all` is every tool in its present order.
+    pub fn step(&mut self, tool: Tool, up: bool, all: Vec<Tool>) {
+        let group: Vec<Tool> = all.iter().copied().filter(|t| self.place(*t) == self.place(tool)).collect();
+        let Some(at) = group.iter().position(|t| *t == tool) else { return };
+        let other = if up { at.checked_sub(1) } else { Some(at + 1) }.and_then(|i| group.get(i)).copied();
+        if let Some(other) = other {
+            self.order = all;
+            let find = |t: Tool| self.order.iter().position(|o| *o == t).unwrap();
+            let (a, b) = (find(tool), find(other));
+            self.order.swap(a, b);
+        }
     }
     pub fn at(&self, place: Place) -> Option<Tool> {
         self.open.get(&place).copied()
@@ -220,6 +238,20 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[core::prelude::v1::test]
+    fn tools_change_places_only_in_their_group() {
+        let mut tools = Tools::default();
+        let usual = [Tool::Project, Tool::Commit, Tool::Structure, Tool::Find, Tool::Run];
+        let now = |t: &Tools| { let mut all = usual.to_vec(); all.sort_by_key(|x| t.rank(*x, usual.iter().position(|u| u == x).unwrap())); all };
+        tools.step(Tool::Run, true, now(&tools));
+        assert_eq!(now(&tools), [Tool::Project, Tool::Commit, Tool::Structure, Tool::Run, Tool::Find]);
+        tools.step(Tool::Run, true, now(&tools));
+        tools.step(Tool::Project, true, now(&tools));
+        assert_eq!(now(&tools)[3], Tool::Run, "the first of a group stays first");
+        // A tool that is new to a saved order comes last.
+        assert!(tools.rank(Tool::Database, 1) > tools.rank(Tool::Find, 9));
+    }
 
     #[core::prelude::v1::test]
     fn panes_split_and_close() {

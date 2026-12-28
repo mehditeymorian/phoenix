@@ -1,9 +1,7 @@
 id = "http"
 name = "HTTP Client"
-description = "Send requests from .http files, in the format IntelliJ and VS Code share. Environments, answers used in later requests, .env values, GraphQL, and curl in both directions."
+description = "Send requests from .http files, in the common format, so files made for other editors work. Environments, answers used in later requests, .env values, GraphQL, and curl in both directions."
 offer = "Send the requests in this file and read the answers here."
-like = "HTTP Client"
-paid = "needs a paid IDE"
 command = ["phoenix", "plugin", "http"]
 events = ["opened", "saved", "changed"]
 files = ["*.http", "*.rest"]
@@ -36,4 +34,4 @@ title = "New HTTP Scratch"
 [[panels]]
 id = "answer"
 title = "HTTP"
-icon = "send"
+icon = "globe"

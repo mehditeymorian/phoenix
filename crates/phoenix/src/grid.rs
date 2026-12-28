@@ -469,7 +469,7 @@ impl Render for Grid {
                         .on_drag(WidthDrag(c), |_, _, _, cx| cx.new(|_| NoDrag)),
                 )
         });
-        let header = div().h(px(28.)).flex_none().flex().border_b_1().border_color(theme.border).bg(theme.island).child(div().w(px(NUMBERS)).flex_none()).child(div().w(px(lead)).flex_none()).children(heads.collect::<Vec<_>>());
+        let header = div().h(px(28.)).flex_none().flex().border_b_1().border_color(theme.border).bg(theme.panel).child(div().w(px(NUMBERS)).flex_none()).child(div().w(px(lead)).flex_none()).children(heads.collect::<Vec<_>>());
         let list = uniform_list(
             "rows",
             self.count(),

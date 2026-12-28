@@ -23,6 +23,7 @@ test_linux() {
   rustup toolchain install stable --profile minimal --no-self-update
   rustup default stable
   cargo test --locked --workspace
+  tools/licenses target/licenses.txt
   tools/build-packs target/ci-packs
   cargo build --locked -p phoenix
   tools/smoke target/debug/phoenix target/ci-packs
@@ -58,6 +59,7 @@ open_app() {
   export PHOENIX_CONFIG="$work/config" PHOENIX_CACHE="$work/cache"
   [ "$("$binary" --version)" = "phoenix $version" ]
   "$binary" packs add go
+  [ -s "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt" ]
   update_itself "$app" "$work"
   mkdir "$work/hello" "$work/other"
   echo '{"a": 1,}' > "$work/other/broken.json"
@@ -100,13 +102,18 @@ press_keys() {
   fi
   sleep 1
   window=$("$work/window" "$pid") && screencapture -x -o -l "${window%% *}" out/search.png || true
-  "$work/keys" escape cmd+shift+] cmd+shift+[ cmd+alt+] cmd+alt+[ cmd+shift+a escape cmd+e escape cmd+1
+  "$work/keys" escape cmd+shift+] cmd+shift+[ cmd+alt+] cmd+alt+[ cmd+shift+a escape cmd+e escape cmd+1 cmd+ctrl+1 cmd+alt+1 escape
+  # The numbers that show while Command is held.
+  "$work/keys" cmd~ &
+  sleep 1.2
+  window=$("$work/window" "$pid") && screencapture -x -o -l "${window%% *}" out/numbers.png || true
+  wait $!
   sleep 1
   if ! grep -q 'keys ' "$work/log"; then
     echo "::warning::Key presses did not reach the app, so shortcuts were not tested."
     return
   fi
-  for wanted in SearchEverywhere NextEditorTab PreviousEditorTab NextProject PreviousProject FindAction RecentFiles ProjectTool; do
+  for wanted in FindAnything NextEditorTab PreviousEditorTab NextProject PreviousProject FindCommand RecentFiles PickTool PickFromBar; do
     grep -q "phoenix::$wanted" "$work/log" || missing="$missing $wanted"
   done
   if [ -n "$missing" ]; then

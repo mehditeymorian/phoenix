@@ -18,12 +18,14 @@ pub struct Settings {
     pub autosave_seconds: u64,
     /// Asks GitHub once a day whether there is a newer Phoenix.
     pub check_updates: bool,
-    /// The set of shortcuts to start from: `IntelliJ` or `VS Code`.
+    /// The set of shortcuts to start from: `Phoenix` or `VS Code`.
     pub keymap: String,
     /// Suggestions the user waved away, such as `language .proto` or `program gopls`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub quiet: Vec<String>,
     pub inlay_hints: bool,
+    /// Shows numbers beside tools while Command, or Control elsewhere, is held.
+    pub hold_hints: bool,
     /// Opens the list of completions while you type. Off, it waits for its shortcut.
     pub complete_while_typing: bool,
     /// Shows how a line could go on, in grey. Learned from the project's own code, on this computer.
@@ -38,10 +40,10 @@ pub struct Settings {
     /// Named arrangements of tool windows.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub layouts: std::collections::BTreeMap<String, crate::workspace::layout::Tools>,
-    /// Colours for brackets by depth, such as `#d08770`, when Rainbow Brackets is on. Empty for the theme's.
+    /// Colours for brackets by depth, such as `#d08770`, when Bracket Colours is on. Empty for the theme's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rainbow: Vec<String>,
-    /// Shortcuts of the user's own, by the name Find Action shows. An empty list takes the shortcut away.
+    /// Shortcuts of the user's own, by the name Find Command shows. An empty list takes the shortcut away.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keys: std::collections::BTreeMap<String, Vec<String>>,
     /// The agent the panel starts with.
@@ -70,9 +72,10 @@ impl Default for Settings {
             format_on_save: true,
             autosave_seconds: 5,
             check_updates: true,
-            keymap: "IntelliJ".into(),
+            keymap: "Phoenix".into(),
             quiet: Vec::new(),
             inlay_hints: true,
+            hold_hints: true,
             complete_while_typing: true,
             inline_suggestions: true,
             language_servers: "on-demand".into(),
@@ -96,10 +99,15 @@ impl Settings {
 
     pub fn load() -> Self {
         let Ok(text) = std::fs::read_to_string(Self::path()) else { return Self::default() };
-        toml::from_str(&text).unwrap_or_else(|error| {
+        let mut settings: Self = toml::from_str(&text).unwrap_or_else(|error| {
             log::warn!("settings.toml: {error}");
             Self::default()
-        })
+        });
+        settings.keys = std::mem::take(&mut settings.keys).into_iter().map(|(name, keys)| (crate::keymap::current_name(&name).to_string(), keys)).collect();
+        if settings.keymap != "VS Code" {
+            settings.keymap = "Phoenix".into();
+        }
+        settings
     }
 
     pub fn of(cx: &App) -> &Settings {

@@ -1,11 +1,48 @@
-//! Commands, their shortcuts and the menu bar. Shortcuts follow the IntelliJ macOS keymap.
+//! Commands, their shortcuts and the menu bar. Two sets to begin with, and the user's own on top.
 use crate::{agent, database, editor, grid, merge_view, picker, terminal};
 use gpui::*;
+
+/// Opens or closes the tool with this number on the left or the right side, counted from the top.
+#[derive(Clone, PartialEq, Debug, serde::Deserialize, schemars::JsonSchema, Action)]
+#[action(namespace = phoenix)]
+#[serde(deny_unknown_fields)]
+pub struct PickTool {
+    pub at: usize,
+    pub right: bool,
+}
+
+/// Uses the part of the title bar with this number.
+#[derive(Clone, PartialEq, Debug, serde::Deserialize, schemars::JsonSchema, Action)]
+#[action(namespace = phoenix)]
+#[serde(deny_unknown_fields)]
+pub struct PickFromBar {
+    pub at: usize,
+}
+
+/// The key that shows the numbers while it is held.
+pub const HOLD: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
+/// With it, the numbers of the title bar.
+pub const HOLD_BAR: &str = if cfg!(target_os = "macos") { "⌥" } else { "Alt" };
+/// With it, those of the right side. Not Shift on a Mac, where the system takes pictures with it.
+pub const HOLD_RIGHT: &str = if cfg!(target_os = "macos") { "⌃" } else { "Shift" };
+
+/// Names of commands from before 0.8, for settings and Vim mappings that still use them.
+pub fn current_name(name: &str) -> &str {
+    match name {
+        "Search Everywhere" => "Find Anything",
+        "Find Action" => "Find Command",
+        "Show Context Actions" => "Show Fixes",
+        "Reformat Code" => "Format Code",
+        "Optimize Imports" => "Organize Imports",
+        "Recent Locations" => "Recent Places",
+        other => other,
+    }
+}
 
 actions!(
     phoenix,
     [
-        About, Quit, CloseWindow, OpenFolder, OpenFile, Preferences, SearchEverywhere, GoToType, GoToFile, GoToSymbol, FindAction, RecentFiles,
+        About, Quit, CloseWindow, OpenFolder, OpenFile, Preferences, FindAnything, GoToType, GoToFile, GoToSymbol, FindCommand, RecentFiles,
         FindInFiles, FileStructure, GoToDeclaration, GoToImplementation, GoToTypeDeclaration, FindUsages, Rename, ShowActions, ReformatCode,
         OptimizeImports, RunSelected, DebugSelected, RunHere, DebugHere, ChooseRun, StopRun, Save, SaveAll, CloseTab, ReopenTab, NextEditorTab,
         PreviousEditorTab, GoBack, GoForward, GoToLine, FindInFile, ReplaceInFile, FindNext, FindPrevious, CommitChanges, Push, Pull, Branches,
@@ -13,23 +50,23 @@ actions!(
         AgentTool, ToggleBreakpoint, Resume, StepOver, StepInto, StepOut, SplitRight, ToggleTheme, AskAgent, HideTools, LanguagePacks, Engines,
         BiggerText, SmallerText, NewTerminal, SelectInProject, Fetch, MergeBranch, RebaseBranch, Stash, Unstash, ResolveConflicts, CompareWithBranch,
         CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview, DatabaseTool, PluginsPage, ProfileSelected, OpenProfile, RunCoverage, ClearMarks,
-        AttachToProcess, RunToCursor, EditBreakpoint, MuteBreakpoints, EvaluateExpression, IndexActivity, PauseIndexing, CheckUpdates, ManageProjects, NextProject, PreviousProject, CloseProject, Worktrees, CheckAllFiles, LocalHistory, ToggleBookmark, Bookmarks, RecentLocations, PasteFromHistory, Scratch, Todos, PeekDefinition, WriteCommitMessage, EditWithAgent, ExplainWithAgent, ReviewWithAgent, FixRunWithAgent
+        AttachToProcess, RunToCursor, EditBreakpoint, MuteBreakpoints, EvaluateExpression, IndexActivity, PauseIndexing, CheckUpdates, Licences, ManageProjects, NextProject, PreviousProject, CloseProject, Worktrees, CheckAllFiles, LocalHistory, ToggleBookmark, Bookmarks, RecentLocations, PasteFromHistory, Scratch, Todos, PeekDefinition, WriteCommitMessage, EditWithAgent, ExplainWithAgent, ReviewWithAgent, FixRunWithAgent
     ]
 );
 
-/// Everything Find Action lists: (where it belongs, name, action).
+/// Everything Find Command lists: (where it belongs, name, action).
 pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
     macro_rules! list {
         ($($group:literal, $name:literal, $action:expr;)*) => { vec![$(($group, $name, Box::new($action) as Box<dyn Action>)),*] };
     }
     list![
-        "Navigate", "Search Everywhere", SearchEverywhere;
+        "Navigate", "Find Anything", FindAnything;
         "Navigate", "Go to Type", GoToType;
         "Navigate", "Go to File", GoToFile;
         "Navigate", "Go to Symbol", GoToSymbol;
-        "Navigate", "Find Action", FindAction;
+        "Navigate", "Find Command", FindCommand;
         "Navigate", "Recent Files", RecentFiles;
-        "Navigate", "Recent Locations", RecentLocations;
+        "Navigate", "Recent Places", RecentLocations;
         "Navigate", "Toggle Bookmark", ToggleBookmark;
         "Navigate", "Bookmarks", Bookmarks;
         "Navigate", "TODO Comments", Todos;
@@ -66,9 +103,9 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "Edit", "Fold or Unfold", editor::ToggleFold;
         "Edit", "Fold All", editor::FoldAll;
         "Edit", "Unfold All", editor::UnfoldAll;
-        "Code", "Show Context Actions", ShowActions;
-        "Code", "Reformat Code", ReformatCode;
-        "Code", "Optimize Imports", OptimizeImports;
+        "Code", "Show Fixes", ShowActions;
+        "Code", "Format Code", ReformatCode;
+        "Code", "Organize Imports", OptimizeImports;
         "Code", "Rename", Rename;
         "Code", "Check Syntax of All Files", CheckAllFiles;
         "Code", "Complete Code", editor::Complete;
@@ -166,6 +203,7 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "File", "Close Tab", CloseTab;
         "File", "Reopen Closed Tab", ReopenTab;
         "File", "Check for Updates", CheckUpdates;
+        "View", "Open Source Licences", Licences;
         "File", "Language Packs", LanguagePacks;
         "File", "Plugins", PluginsPage;
         "File", "Settings", Preferences;
@@ -182,7 +220,7 @@ macro_rules! cmd {
 /// What VS Code uses where it differs, by command. `cmd` becomes Control away from the Mac.
 const VS_CODE: &[(&str, &[&str])] = &[
     ("Go to File", &["cmd-p"]),
-    ("Find Action", &["cmd-shift-p"]),
+    ("Find Command", &["cmd-shift-p"]),
     ("Go to Symbol", &["cmd-t"]),
     ("File Structure", &["cmd-shift-o"]),
     ("Go to Line", &["ctrl-g"]),
@@ -192,8 +230,8 @@ const VS_CODE: &[(&str, &[&str])] = &[
     ("Rename", &["f2"]),
     ("Next Problem", &["f8"]),
     ("Previous Problem", &["shift-f8"]),
-    ("Show Context Actions", &["cmd-.", "alt-enter"]),
-    ("Reformat Code", &["alt-shift-f"]),
+    ("Show Fixes", &["cmd-.", "alt-enter"]),
+    ("Format Code", &["alt-shift-f"]),
     ("Find in Files", &["cmd-shift-f"]),
     ("Replace", &["cmd-alt-f"]),
     ("Comment with Line Comment", &["cmd-/"]),
@@ -432,11 +470,11 @@ fn built_in() -> Vec<KeyBinding> {
         KeyBinding::new(cmd!("q"), Quit, None),
         KeyBinding::new(cmd!(","), Preferences, None),
         // A tap of Shift alone reaches the keymap as the key "shift", so this can be changed like any other shortcut.
-        KeyBinding::new("shift shift", SearchEverywhere, None),
+        KeyBinding::new("shift shift", FindAnything, None),
         KeyBinding::new(cmd!("shift-o"), GoToFile, None),
         KeyBinding::new(cmd!("o"), GoToType, None),
         KeyBinding::new(cmd!("alt-o"), GoToSymbol, None),
-        KeyBinding::new(cmd!("shift-a"), FindAction, None),
+        KeyBinding::new(cmd!("shift-a"), FindCommand, None),
         KeyBinding::new(cmd!("e"), RecentFiles, None),
         KeyBinding::new(cmd!("shift-f"), FindInFiles, None),
         KeyBinding::new(cmd!("f12"), FileStructure, None),
@@ -464,14 +502,6 @@ fn built_in() -> Vec<KeyBinding> {
         KeyBinding::new(cmd!("k"), CommitChanges, None),
         KeyBinding::new(cmd!("shift-k"), Push, None),
         KeyBinding::new(cmd!("t"), Pull, None),
-        KeyBinding::new(cmd!("1"), ProjectTool, None),
-        KeyBinding::new(cmd!("0"), CommitTool, None),
-        KeyBinding::new(cmd!("7"), StructureTool, None),
-        KeyBinding::new(cmd!("3"), FindTool, None),
-        KeyBinding::new(cmd!("4"), RunTool, None),
-        KeyBinding::new(cmd!("5"), DebugTool, None),
-        KeyBinding::new(cmd!("6"), ProblemsTool, None),
-        KeyBinding::new(cmd!("9"), GitTool, None),
         KeyBinding::new("alt-f12", TerminalTool, None),
         KeyBinding::new(cmd!("i"), AgentTool, None),
         KeyBinding::new(cmd!("shift-i"), AskAgent, None),
@@ -509,6 +539,14 @@ fn built_in() -> Vec<KeyBinding> {
         KeyBinding::new(cmd!("="), BiggerText, None),
         KeyBinding::new(cmd!("-"), SmallerText, None),
     ];
+    macro_rules! numbers {
+        ($($at:literal $digit:literal),*) => {
+            $(keys.push(KeyBinding::new(cmd!($digit), PickTool { at: $at, right: false }, None));)*
+            $(keys.push(KeyBinding::new(if cfg!(target_os = "macos") { concat!("cmd-ctrl-", $digit) } else { concat!("ctrl-shift-", $digit) }, PickTool { at: $at, right: true }, None));)*
+            $(keys.push(KeyBinding::new(if cfg!(target_os = "macos") { concat!("cmd-alt-", $digit) } else { concat!("ctrl-alt-", $digit) }, PickFromBar { at: $at }, None));)*
+        };
+    }
+    numbers!(1 "1", 2 "2", 3 "3", 4 "4", 5 "5", 6 "6", 7 "7", 8 "8", 9 "9", 10 "0");
     // Shortcuts that rely on Control and Command being different keys.
     #[cfg(target_os = "macos")]
     keys.extend([

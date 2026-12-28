@@ -19,6 +19,8 @@ sed "s/@VERSION@/$version/" assets/Info.plist > $app/Contents/Info.plist
 cp "${CARGO_TARGET_DIR:-target}/$target/release/phoenix" $app/Contents/MacOS/phoenix
 cp assets/AppIcon.icns $app/Contents/Resources/
 tools/build-packs $app/Contents/Resources/packs --macos
+tools/licenses $app/Contents/Resources/THIRD-PARTY-LICENSES.txt
+cp LICENSE NOTICE $app/Contents/Resources/
 gzip -9 $app/Contents/Resources/packs/*/grammar.dylib
 if [ "$(uname)" = Darwin ]; then
   codesign --force --deep --options runtime --entitlements assets/entitlements.plist --sign "${PHOENIX_SIGN:--}" $app

@@ -26,10 +26,10 @@ impl Workspace {
         }
     }
 
-    // ---------------------------------------------------------------- search everywhere
+    // ---------------------------------------------------------------- find anything
 
     /// Tabs: All, Types, Files, Symbols, Actions.
-    pub fn search_everywhere(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn find_anything(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((Overlay::Picker(picker), _)) = &self.overlay {
             // Pressing Shift twice again moves along the tabs.
             return picker.clone().update(cx, |p, cx| p.cycle_tab(1, window, cx));

@@ -1,8 +1,6 @@
 id = "endpoints"
 name = "Endpoints"
 description = "Every route the project serves, for Go, Node, Python, Java, Ruby, PHP, Rust, C#, gRPC and OpenAPI, found without building it."
-like = "Endpoints"
-paid = "needs a paid IDE"
 command = ["phoenix", "plugin", "endpoints"]
 events = ["saved", "files"]
 
@@ -13,4 +11,4 @@ title = "Go to Endpoint"
 [[panels]]
 id = "endpoints"
 title = "Endpoints"
-icon = "send"
+icon = "route"

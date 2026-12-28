@@ -2,7 +2,6 @@ id = "ignore"
 name = "Ignore Files"
 description = "Says why a file is ignored, writes rules for you, adds GitHub's current templates, and warns about rules for files Git already follows."
 offer = "Check these rules, add templates, and see why a file is ignored."
-like = ".ignore"
 command = ["phoenix", "plugin", "ignore"]
 events = ["opened", "saved", "changed"]
 files = [".gitignore", ".dockerignore", ".npmignore", ".ignore", ".eslintignore", ".prettierignore"]

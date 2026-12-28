@@ -1,7 +1,6 @@
 id = "review"
 name = "Review Changes"
 description = "Every file that changed since you last looked, whoever changed it and whether it was committed or not. Opens each as a comparison and remembers what you have seen."
-like = "GitToolBox and Copilot Edits"
 command = ["phoenix", "plugin", "review"]
 events = ["files", "saved"]
 
@@ -16,4 +15,4 @@ title = "Mark All Changes as Seen"
 [[panels]]
 id = "review"
 title = "Review"
-icon = "compare"
+icon = "view"

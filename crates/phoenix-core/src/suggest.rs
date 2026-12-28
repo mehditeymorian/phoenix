@@ -151,7 +151,13 @@ pub fn rest_of_line(own: &str, at: usize, others: &[impl AsRef<str>]) -> Option<
     (guess.trim().chars().count() > 1 && !known && guess.len() < 160).then(|| guess.to_string())
 }
 
+/// The line above, without its indent.
+fn above(text: &str, at: usize) -> &str {
+    text[..at].rfind('\n').map_or("", |end| text[..end].rsplit('\n').next().unwrap_or_default().trim())
+}
+
 fn same_line(own: &str, at: usize, typed: &str, others: &[impl AsRef<str>]) -> Option<String> {
+    let before_own = above(own, at);
     let parts = pieces(typed);
     let mut start = 0;
     // The longest beginning that was written before is the best witness.
@@ -165,7 +171,7 @@ fn same_line(own: &str, at: usize, typed: &str, others: &[impl AsRef<str>]) -> O
         if needle.trim().len() < 4 || (i > 0 && words < 3) || i > 40 {
             continue;
         }
-        let mut ends: Vec<(&str, u32)> = Vec::new();
+        let (mut ends, mut alikes): (Vec<(&str, u32)>, Vec<(&str, u32)>) = Default::default();
         for (text, weight, caret) in std::iter::once((own, 3, at)).chain(others.iter().map(|o| (o.as_ref(), 1, usize::MAX))) {
             for hit in memchr::memmem::find_iter(text.as_bytes(), needle.as_bytes()).take(300) {
                 let end = hit + needle.len();
@@ -180,18 +186,24 @@ fn same_line(own: &str, at: usize, typed: &str, others: &[impl AsRef<str>]) -> O
                 }
                 let rest = text[end..].split('\n').next().unwrap_or_default().trim_end();
                 if !rest.is_empty() {
+                    // What follows Lock() is Unlock(), however often RUnlock() occurs elsewhere.
+                    let alike = i == 0 && before_own.len() > 3 && above(text, hit) == before_own;
                     ends.push((rest, weight));
+                    if alike { alikes.push((rest, weight)) }
                 }
             }
         }
         if ends.is_empty() {
             continue;
         }
-        let (guess, votes) = agree(&ends);
-        // One witness is enough only for something long; a common start needs several.
-        let sure = votes >= 6 || (votes >= 2 && words > 2) || (needle.len() >= 12 && words > 2);
-        if sure && guess.trim().chars().count() > 1 {
-            return Some(guess);
+        // Places with the same line above speak first; all of them together only when those cannot decide.
+        for ends in [&alikes, &ends].into_iter().filter(|e| !e.is_empty()) {
+            let (guess, votes) = agree(ends);
+            // One witness is enough only for something long; a common start needs several.
+            let sure = votes >= 6 || (votes >= 2 && words > 2) || (needle.len() >= 12 && words > 2);
+            if sure && guess.trim().chars().count() > 1 {
+                return Some(guess);
+            }
         }
     }
     None
@@ -242,6 +254,14 @@ mod tests {
         assert_eq!(guess("a\nlog.|\n", &["log.info(x)\n", "log.info(y)\n"]), None, "too little to go on");
         assert_eq!(guess("\tlog.info(re|)", &["  log.info(request.id)\n", " log.info(request.id)\n"]).as_deref(), Some("quest.id"));
         assert_eq!(guess("one two thr| five", &["one two three\none two three\n"]), None, "text follows");
+    }
+
+    #[test]
+    fn the_line_above_decides_between_two_ways() {
+        let read = "\ts.mu.RLock()\n\tdefer s.mu.RUnlock()\n".repeat(3);
+        let text = format!("{read}\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n{read}\n\ts.mu.");
+        assert_eq!(guess(&format!("{text}Lock()\n\tdefer s.|"), &[]).as_deref(), Some("mu.Unlock()"));
+        assert_eq!(guess(&format!("{text}RLock()\n\tdefer s.|"), &[]).as_deref(), Some("mu.RUnlock()"));
     }
 
     #[test]

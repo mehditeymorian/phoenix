@@ -1,4 +1,4 @@
-//! HTTP Client: requests in plain `.http` files, in the format IntelliJ and VS Code share. `curl` sends them, so
+//! HTTP Client: requests in plain `.http` files, in the format several editors share. `curl` sends them, so
 //! proxies, certificates and HTTP/2 work as in a terminal.
 mod send;
 use crate::kit::{App, Marks, Plugin, count, quoted, ui};
@@ -322,7 +322,7 @@ pub fn from_curl(command: &str) -> Result<String> {
     Ok(out)
 }
 
-/// `http-client.env.json`, with the private file on top, as IntelliJ reads them.
+/// `http-client.env.json`, with the private file on top, as other editors read them.
 fn environments(folder: &Path, root: &Path) -> BTreeMap<String, BTreeMap<String, String>> {
     let mut all: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for name in ["http-client.env.json", "http-client.private.env.json"] {

@@ -921,7 +921,6 @@ impl SettingsView {
         });
         let rows: Vec<_> = rows.collect();
         let offered: Vec<_> = plugin::offered().into_iter().enumerate().map(|(i, (path, m))| {
-            let origin = if m.paid.is_empty() { format!("Like {}", m.like) } else { format!("Like {}, {} in JetBrains IDEs", m.like, m.paid) };
             div()
                 .py(px(9.))
                 .flex()
@@ -934,8 +933,7 @@ impl SettingsView {
                         .flex_1()
                         .min_w(px(0.))
                         .child(div().text_size(px(13.)).child(m.name))
-                        .child(div().text_size(px(12.)).text_color(theme.muted).child(m.description))
-                        .child(div().text_size(px(12.)).text_color(theme.faint).child(origin)),
+                        .child(div().text_size(px(12.)).text_color(theme.muted).child(m.description)),
                 )
                 .child(button(("offer", i), "Add", false, cx).on_click(cx.listener(move |this, _, _, cx| {
                     let path = path.clone();
@@ -1251,7 +1249,8 @@ impl SettingsView {
         });
         let rows: Vec<_> = rows.collect();
         div()
-            .child(self.setting("Start from", "The shortcuts of the editor you know. Your own changes stay on top.", self.choice("keymap", &[("IntelliJ", "IntelliJ"), ("VS Code", "VS Code")], &settings.keymap, cx, |s, v| s.keymap = v.into()), cx))
+            .child(self.setting("Start from", "A set of shortcuts to begin with. Your own changes stay on top.", self.choice("keymap", &[("Phoenix", "Phoenix"), ("VS Code", "VS Code")], &settings.keymap, cx, |s, v| s.keymap = v.into()), cx))
+            .child(self.setting(&format!("Numbers while {} is held", keymap::HOLD), &format!("Tools on the left show a number, and the digit opens them. Add {} for the title bar, {} for the right side.", keymap::HOLD_BAR, keymap::HOLD_RIGHT), self.choice("hold", &[("on", "On"), ("off", "Off")], if settings.hold_hints { "on" } else { "off" }, cx, |s, v| s.hold_hints = v == "on"), cx))
             .child(div().my(px(8.)).h(px(30.)).px(px(9.)).flex().items_center().gap(px(7.)).rounded(px(7.)).border_1().border_color(theme.border).bg(theme.editor).child(small_icon("search", theme.muted)).child(div().flex_1().child(self.find_key.clone())))
             .child(div().pb(px(6.)).text_size(px(12.)).text_color(if self.note.is_some() { theme.accent } else { theme.muted }).child(match (&self.recording, &self.note) {
                 (Some(_), _) => "Escape leaves it as it is. Backspace takes the shortcut away.".to_string(),
@@ -1271,7 +1270,7 @@ impl Render for SettingsView {
             (Page::Themes, "palette", "Themes"),
             (Page::Languages, "package", "Languages"),
             (Page::Intelligence, "gauge", "Performance"),
-            (Page::Plugins, "structure", "Plugins"),
+            (Page::Plugins, "plug", "Plugins"),
             (Page::Agents, "agent", "Agents"),
             (Page::Keys, "keyboard", "Shortcuts"),
         ];

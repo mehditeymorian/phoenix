@@ -9,9 +9,9 @@ use std::path::PathBuf;
 pub struct Theme {
     pub name: String,
     pub dark: bool,
-    /// Behind the islands.
+    /// Behind the panels.
     pub frame: Hsla,
-    pub island: Hsla,
+    pub panel: Hsla,
     pub editor: Hsla,
     pub popup: Hsla,
     pub text: Hsla,
@@ -56,7 +56,7 @@ impl Theme {
             name: LIGHT.into(),
             dark: false,
             frame: c(0xe7ebec),
-            island: c(0xfafbfb),
+            panel: c(0xfafbfb),
             editor: c(0xffffff),
             popup: c(0xffffff),
             text: c(0x1c1f21),
@@ -81,8 +81,8 @@ impl Theme {
             paused_bg: c(0xfdf0cd),
             shadow: a(0x10303824),
             code: palette([
-                0x0033b3, 0x067d17, 0x0037a6, 0x1750eb, 0x871094, 0x868c90, 0x5d7f66, 0x00627a, 0x2f6a7c, 0x1c1f21, 0x871094, 0x1c1f21,
-                0x1c1f21, 0x7a4ea3, 0x3d4347, 0x3d4347, 0x0033b3, 0x9e6a03, 0x4a86d0, 0x55606a, 0x0033b3, 0x08808a, 0x1c1f21, 0x1c1f21,
+                0x6b3fc0, 0x8a5b00, 0xb8481a, 0xb8481a, 0xb8481a, 0x80888d, 0x6b7f86, 0x1a60ad, 0x2b6cb0, 0x0a7a72, 0x3f647a, 0x1c1f21,
+                0x1c1f21, 0x8a3f86, 0x4b5257, 0x5d656a, 0x6b3fc0, 0x0a7a72, 0xb8481a, 0x55606a, 0x6b3fc0, 0x08808a, 0x1c1f21, 0x1c1f21,
             ]),
             ansi: ansi([
                 0x1c1f21, 0xc0353a, 0x2f8a3e, 0xa56b00, 0x2f62c4, 0x9338a8, 0x08808a, 0x6b7378, 0x8c9398, 0xdb5257, 0x47a457, 0xc08a1c, 0x4f82e0,
@@ -96,7 +96,7 @@ impl Theme {
             name: DARK.into(),
             dark: true,
             frame: c(0x141617),
-            island: c(0x1d2021),
+            panel: c(0x1d2021),
             editor: c(0x1d2021),
             popup: c(0x272b2d),
             text: c(0xced3d6),
@@ -121,11 +121,11 @@ impl Theme {
             paused_bg: c(0x47401f),
             shadow: a(0x00000080),
             code: palette([
-                0xcf8e6d, 0x6aab73, 0xcf8e6d, 0x2aacb8, 0xc77dbb, 0x7a8287, 0x5f826b, 0x56a8f5, 0x7bb4e3, 0xced3d6, 0xc77dbb, 0xced3d6,
-                0xced3d6, 0xc99ad0, 0xaab1b5, 0xaab1b5, 0xd5b778, 0xb3ae60, 0x56a8f5, 0xa3afb7, 0xcf8e6d, 0x35b4bf, 0xced3d6, 0xced3d6,
+                0xb39cf2, 0xe2bc7f, 0xf0906c, 0xf0906c, 0xf0906c, 0x778087, 0x82949b, 0x74b9ee, 0x8dc3ea, 0x5cc9ba, 0xa7c3d1, 0xced3d6,
+                0xced3d6, 0xdb9cd0, 0xa3abaf, 0x969ea3, 0xb39cf2, 0x5cc9ba, 0xf0906c, 0xa3afb7, 0xb39cf2, 0x35b4bf, 0xced3d6, 0xced3d6,
             ]),
             ansi: ansi([
-                0x2b3032, 0xf0676c, 0x6aab73, 0xd8a657, 0x5c97de, 0xc77dbb, 0x35b4bf, 0xced3d6, 0x6d757a, 0xff8a8e, 0x86c48e, 0xecc27a, 0x82b2ee,
+                0x2b3032, 0xf0676c, 0x63b271, 0xdfb05c, 0x5c97de, 0xbd8ae0, 0x35b4bf, 0xced3d6, 0x6d757a, 0xff8a8e, 0x86c48e, 0xecc27a, 0x82b2ee,
                 0xdc9fd2, 0x63ccd5, 0xf2f5f6,
             ]),
         }
@@ -215,7 +215,7 @@ interface! {
     accent: "Accent",
     on_accent: "Text on the accent",
     frame: "Window frame",
-    island: "Tool windows",
+    panel: "Tool windows",
     editor: "Editor",
     popup: "Popups",
     text: "Text",
@@ -259,7 +259,8 @@ impl Theme {
 
     pub fn set(&mut self, group: &str, name: &str, color: Hsla) {
         let slot = match group {
-            "colors" => self.interface(name),
+            // Its name before 0.8.
+            "colors" => self.interface(if name == "island" { "panel" } else { name }),
             "code" => Style::NAMES.iter().position(|n| *n == name).map(|i| &mut self.code[i]),
             _ => TERMINAL.iter().position(|n| *n == name).map(|i| &mut self.ansi[i]),
         };
@@ -294,7 +295,7 @@ pub fn built_in() -> Vec<Theme> {
         Theme::light().with(
             "Paper",
             &[
-                ("accent", 0xb8451f), ("frame", 0xe9e2d6), ("island", 0xf7f2e8), ("editor", 0xfbf7ee), ("popup", 0xfffcf5), ("text", 0x2b2621), ("muted", 0x776c60),
+                ("accent", 0xb8451f), ("frame", 0xe9e2d6), ("panel", 0xf7f2e8), ("editor", 0xfbf7ee), ("popup", 0xfffcf5), ("text", 0x2b2621), ("muted", 0x776c60),
                 ("faint", 0xaa9f90), ("border", 0xded5c5), ("selected", 0xf3dcc9), ("selection", 0xf2d3bb), ("caret_row", 0xf4eee0), ("occurrence", 0xe8dfcd), ("guide", 0xe9e1d2),
             ],
             &[("keyword", 0xa8401c), ("string", 0x5b7a2e), ("comment", 0x9a8f80), ("function", 0x2f6690), ("number", 0x8a5a9e), ("type", 0x3f6f6a)],
@@ -303,7 +304,7 @@ pub fn built_in() -> Vec<Theme> {
         Theme::dark().with(
             "Ember",
             &[
-                ("accent", 0xff6a2b), ("on_accent", 0x2a0d02), ("frame", 0x151110), ("island", 0x1f1a18), ("editor", 0x1f1a18), ("popup", 0x2b2421), ("text", 0xdcd3cd),
+                ("accent", 0xff6a2b), ("on_accent", 0x2a0d02), ("frame", 0x151110), ("panel", 0x1f1a18), ("editor", 0x1f1a18), ("popup", 0x2b2421), ("text", 0xdcd3cd),
                 ("muted", 0x9c8f87), ("faint", 0x6a5f58), ("border", 0x352d29), ("selected", 0x4a2a1a), ("selection", 0x55321f), ("caret_row", 0x272120), ("occurrence", 0x3a312d), ("guide", 0x2f2825),
             ],
             &[("keyword", 0xff8a4f), ("string", 0xa9b665), ("comment", 0x857970), ("function", 0xf0c674), ("number", 0xd3869b), ("type", 0x89b4a8), ("field", 0xe3b7a0)],
@@ -311,7 +312,7 @@ pub fn built_in() -> Vec<Theme> {
         Theme::dark().with(
             "High Contrast",
             &[
-                ("accent", 0x5ce1ec), ("on_accent", 0x000000), ("frame", 0x000000), ("island", 0x000000), ("editor", 0x000000), ("popup", 0x101213), ("text", 0xffffff),
+                ("accent", 0x5ce1ec), ("on_accent", 0x000000), ("frame", 0x000000), ("panel", 0x000000), ("editor", 0x000000), ("popup", 0x101213), ("text", 0xffffff),
                 ("muted", 0xc8d0d4), ("faint", 0x98a2a8), ("border", 0x5a6469), ("selected", 0x12545b), ("selection", 0x1b6a73), ("caret_row", 0x15191a), ("occurrence", 0x3a4347), ("guide", 0x33393c),
             ],
             &[("keyword", 0xffb07a), ("string", 0x9be8a4), ("comment", 0xb0b8bc), ("function", 0x8cc8ff), ("number", 0x6ee6f0), ("type", 0xa8d4ff), ("field", 0xeab0e0)],
@@ -432,7 +433,7 @@ fn round_out(theme: &mut Theme, given: &std::collections::HashSet<&str>) {
     let mix = |amount: f32| back.blend(text.opacity(amount));
     let shade = if theme.dark { gpui::black() } else { gpui::black().opacity(0.6) };
     for (name, color) in [
-        ("island", back),
+        ("panel", back),
         ("popup", if theme.dark { mix(0.06) } else { back }),
         ("frame", back.blend(shade.opacity(if theme.dark { 0.3 } else { 0.12 }))),
         ("muted", mix(0.62)),
@@ -481,7 +482,7 @@ fn from_vscode(text: &str) -> Result<Theme> {
         ("editor", &["editor.background"][..]),
         ("text", &["editor.foreground", "foreground"]),
         ("accent", &["button.background", "focusBorder", "activityBarBadge.background"]),
-        ("island", &["sideBar.background"]),
+        ("panel", &["sideBar.background"]),
         ("frame", &["titleBar.activeBackground", "activityBar.background"]),
         ("popup", &["editorWidget.background", "quickInput.background"]),
         ("faint", &["editorLineNumber.foreground"]),
@@ -648,11 +649,11 @@ mod tests {
         let mut t = t;
         let code: BTreeMap<String, String> = t.colors().into_iter().filter(|c| c.0 == "code").map(|c| (c.1, write(c.3))).collect();
         assert_eq!((code["keyword"].as_str(), code["string"].as_str(), code["number"].as_str(), code["comment"].as_str()), ("#ff0000", "#00ff00", "#00ff00", "#eeeeee"));
-        let scheme = r#"<scheme name="Darcula2" version="142"><colors><option name="CARET_ROW_COLOR" value="323232"/></colors><attributes>
+        let scheme = r#"<scheme name="Night2" version="142"><colors><option name="CARET_ROW_COLOR" value="323232"/></colors><attributes>
             <option name="TEXT"><value><option name="FOREGROUND" value="a9b7c6"/><option name="BACKGROUND" value="2b2b2b"/></value></option>
             <option name="DEFAULT_KEYWORD"><value><option name="FOREGROUND" value="cc7832"/></value></option></attributes></scheme>"#;
         let mut t = from_jetbrains(scheme).unwrap();
-        assert!(t.dark && t.name == "Darcula2");
+        assert!(t.dark && t.name == "Night2");
         assert_eq!((write(t.editor), write(t.caret_row)), ("#2b2b2b".into(), "#323232".into()));
         assert_eq!(t.colors().iter().find(|c| c.1 == "keyword").map(|c| write(c.3)).unwrap(), "#cc7832");
     }

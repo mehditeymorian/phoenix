@@ -415,7 +415,7 @@ impl PluginPanel {
                     .when(!glyph.is_empty(), |d| d.child(small_icon(&glyph, tone.unwrap_or(if glyph == "problems" { theme.error } else { theme.muted }))))
                     .child(div().flex_1().min_w(px(0.)).truncate().child(text("text")))
                     .when(!detail.is_empty(), |d| d.child(div().flex_shrink(1.).min_w(px(0.)).truncate().text_size(px(12.)).text_color(theme.faint).child(detail)))
-                    .when(!tools.is_empty(), |d| d.relative().child(div().absolute().right(px(3.)).top_0().bottom_0().pl(px(6.)).rounded(px(6.)).bg(theme.island).flex().items_center().gap(px(1.)).invisible().group_hover(group, |s| s.visible()).children(tools)));
+                    .when(!tools.is_empty(), |d| d.relative().child(div().absolute().right(px(3.)).top_0().bottom_0().pl(px(6.)).rounded(px(6.)).bg(theme.panel).flex().items_center().gap(px(1.)).invisible().group_hover(group, |s| s.visible()).children(tools)));
                 match action { Some(a) => base.on_click(run(a, value)).into_any_element(), None => base.into_any_element() }
             }
             "progress" => {

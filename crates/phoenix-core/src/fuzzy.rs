@@ -1,4 +1,4 @@
-//! Name matching for Search Everywhere: initials ("gsn" finds getStreamName), prefixes and plain
+//! Name matching for Find Anything: initials ("gsn" finds getStreamName), prefixes and plain
 //! substrings, best first.
 
 /// One bit per letter, one for digits and one for the rest. If the query has a bit the candidate

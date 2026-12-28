@@ -1,7 +1,6 @@
 id = "overview"
 name = "Project Overview"
 description = "What a project is made of, which files change most, and who works on it. For coming back after a while."
-like = "Statistic"
 command = ["phoenix", "plugin", "overview"]
 
 [[commands]]
@@ -11,4 +10,4 @@ title = "Project Overview"
 [[panels]]
 id = "overview"
 title = "Overview"
-icon = "info"
+icon = "chart"

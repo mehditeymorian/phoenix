@@ -1,7 +1,6 @@
 id = "text"
 name = "Text Tools"
 description = "Switch between camelCase, snake_case and others; encode, decode and hash; sort, align and number lines; insert UUIDs, times and passwords. Works at every caret."
-like = "String Manipulation"
 command = ["phoenix", "plugin", "text"]
 
 [[commands]]

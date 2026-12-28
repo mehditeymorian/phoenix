@@ -1,0 +1,17 @@
+Phoenix
+Copyright 2026 Mehdi Teymorian and the Phoenix contributors
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+This product includes software and other work by third parties, each under its own terms:
+
+- GPUI, by Zed Industries (Apache License 2.0), and other Rust libraries
+- Tree-sitter grammars and queries, listed in packs/grammars.txt, with a LICENSE in each folder of packs/
+- Icons from Lucide (ISC License), in crates/phoenix/assets/icons
+- The fonts Inter and JetBrains Mono (SIL Open Font License 1.1), in crates/phoenix/assets/fonts
+
+The app carries all their licence texts in THIRD-PARTY-LICENSES.txt, written by tools/licenses.
+
+Phoenix is an independent project. It is not affiliated with, endorsed by or derived from the products of JetBrains
+s.r.o., Microsoft, Apple, GitHub, Docker, Anthropic, OpenAI, Google or any other company. Their names are trademarks of
+their owners and are used only to say what Phoenix works with.

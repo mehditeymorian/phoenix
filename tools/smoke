@@ -115,11 +115,12 @@ try:
     (other / "broken.json").write_text('{"a": 1,}\n')
     log.write_text("")
     app = start(str(other))
-    for keys, command in [(["Shift_L", "Shift_L"], "SearchEverywhere"), (["Escape", "ctrl+alt+bracketright"], "NextProject"), (["ctrl+shift+bracketright"], "NextEditorTab"),
-                          (["ctrl+shift+a"], "FindAction"), (["Escape", "ctrl+6"], "ProblemsTool"), (["ctrl+shift+w"], "CloseProject")]:
+    for keys, command in [(["Shift_L", "Shift_L"], "FindAnything"), (["Escape", "ctrl+alt+bracketright"], "NextProject"), (["ctrl+shift+bracketright"], "NextEditorTab"),
+                          (["ctrl+shift+a"], "FindCommand"), (["Escape", "ctrl+7"], "PickTool"), (["ctrl+shift+2"], "PickTool"), (["ctrl+alt+1"], "PickFromBar"), (["Escape", "ctrl+alt+9"], "PickFromBar"), (["Escape", "ctrl+shift+w"], "CloseProject")]:
+        before = len(log.read_text())
         key(*keys)
         time.sleep(1)
-        if f"phoenix::{command}" not in log.read_text():
+        if f"phoenix::{command}" not in log.read_text()[before:]:
             bad.append(f"{command} by its shortcut")
     if app.poll() is not None or "panicked at" in log.read_text():
         print(log.read_text()[-3000:])

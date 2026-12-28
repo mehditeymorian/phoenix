@@ -1,4 +1,4 @@
-//! Draws the window: title bar, stripes of tool buttons, islands, status bar and popups.
+//! Draws the window: title bar, stripes of tool buttons, panels, status bar and popups.
 use super::*;
 use gpui::prelude::FluentBuilder as _;
 use crate::assets::CODE_FONT;
@@ -42,15 +42,45 @@ impl Render for Chip {
     }
 }
 
+/// One process in the memory window.
+struct MemoryRow {
+    name: String,
+    about: String,
+    bytes: u64,
+    /// Whose it is, its name, and its id when it is a plugin.
+    stop: Option<(WeakEntity<Workspace>, String, Option<String>)>,
+}
+
+/// A number on the corner of a button, while the key for it is held.
+fn number_badge(number: usize, cx: &App) -> Div {
+    let theme = Theme::of(cx);
+    div()
+        .absolute()
+        .bottom(px(-2.))
+        .right(px(-3.))
+        .size(px(15.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.5))
+        .bg(theme.text)
+        .text_color(theme.frame)
+        .font_family(CODE_FONT)
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(10.5))
+        .line_height(px(15.))
+        .child((number % 10).to_string())
+}
+
 pub(super) const STRIPES: [(Tool, &str, &str); 11] = [
     (Tool::Project, "folder", "Project"),
-    (Tool::Commit, "commit", "Commit"),
+    (Tool::Commit, "changes", "Commit"),
     (Tool::Structure, "structure", "Structure"),
-    (Tool::Find, "search", "Find"),
+    (Tool::Find, "find", "Find"),
     (Tool::Run, "play", "Run"),
     (Tool::Debug, "bug", "Debug"),
-    (Tool::Problems, "problems", "Problems"),
-    (Tool::Git, "branch", "Git Log"),
+    (Tool::Problems, "warning", "Problems"),
+    (Tool::Git, "graph", "Git Log"),
     (Tool::Terminal, "terminal", "Terminal"),
     (Tool::Agent, "agent", "Agent"),
     (Tool::Database, "database", "Database"),
@@ -79,7 +109,9 @@ impl Workspace {
         let Some((_, glyph, name)) = self.all_tools(cx).into_iter().find(|s| s.0 == tool) else { return div().into_any_element() };
         let (title, chip) = (name.clone(), name.clone());
         let open = self.tools.is_open(tool);
-        let keys = crate::dialogs::shortcut(&*Self::action_for(tool), cx).unwrap_or_default();
+        let right = self.is_right(tool);
+        let number = self.numbered(right, cx).iter().take(10).position(|t| *t == tool).map(|i| i + 1);
+        let keys = crate::dialogs::shortcut(&*Self::action_for(tool), cx).or_else(|| crate::dialogs::shortcut(&PickTool { at: number?, right }, cx)).unwrap_or_default();
         let project = self.project.read(cx);
         let busy = match tool {
             Tool::Run => self.runs.iter().any(|r| r.read(cx).is_running()),
@@ -103,6 +135,7 @@ impl Workspace {
             .tooltip(move |_, cx| tooltip(format!("{title}  {keys}").into(), cx))
             .child(icon(&glyph, if open { theme.on_accent } else { theme.muted }).size(px(18.)))
             .when(busy, |d| d.child(div().absolute().top(px(4.)).right(px(4.)).size(px(7.)).rounded_full().bg(dot).border_1().border_color(theme.frame)))
+            .children(number.filter(|_| self.held == Some(if right { Held::Right } else { Held::Left })).map(|n| number_badge(n, cx)))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle_tool(tool, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| this.tool_menu(tool, event.position, window, cx)))
             .on_drag(ToolDrag(tool), move |_, _, _, cx| {
@@ -122,6 +155,14 @@ impl Workspace {
             })
             .collect();
         items.push(MenuItem::separator());
+        for (label, up) in [("Move up", true), ("Move down", false)] {
+            items.push(MenuItem::new(label, move |w, _, cx| {
+                let all = w.all_tools(cx).into_iter().map(|t| t.0).collect();
+                w.tools.step(tool, up, all);
+                w.save_session(cx);
+                cx.notify();
+            }));
+        }
         let wide = self.tools.wide;
         items.push(MenuItem::new(if wide { "Bottom windows between the sides" } else { "Bottom windows across the full width" }, move |w, _, cx| {
             w.tools.wide = !wide;
@@ -129,6 +170,80 @@ impl Workspace {
             cx.notify();
         }));
         self.show_menu(at, items, window, cx);
+    }
+
+    fn is_right(&self, tool: Tool) -> bool {
+        matches!(self.tools.place(tool), Place::RightTop | Place::RightBottom | Place::BottomRight)
+    }
+
+    /// The tools of one side from top to bottom, which is how they are numbered.
+    pub fn numbered(&self, right: bool, cx: &App) -> Vec<Tool> {
+        let all = self.all_tools(cx);
+        let places = if right { [Place::RightTop, Place::RightBottom, Place::BottomRight] } else { [Place::LeftTop, Place::LeftBottom, Place::BottomLeft] };
+        places.into_iter().flat_map(|place| all.iter().map(|t| t.0).filter(move |t| self.tools.place(*t) == place).collect::<Vec<_>>()).collect()
+    }
+
+    fn pick_tool(&mut self, at: usize, right: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read(cx).root.is_none() {
+            return;
+        }
+        if let Some(tool) = self.numbered(right, cx).get(at.wrapping_sub(1)).copied() {
+            self.toggle_tool(tool, window, cx);
+        }
+    }
+
+    /// The numbers of the title bar stay the same whether or not every part is there.
+    fn pick_from_bar(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match at {
+            1 => self.show_projects(window, cx),
+            2 if self.project.read(cx).repo.is_some() => self.branches(window, cx),
+            3 => self.choose_run(window, cx),
+            4 => self.run_selected(false, window, cx),
+            5 => self.run_selected(true, window, cx),
+            6 => self.profile_selected(window, cx),
+            7 => self.stop_run(cx),
+            8 => self.find_anything(0, window, cx),
+            9 => self.open_settings(Page::Appearance, window, cx),
+            _ => {}
+        }
+    }
+
+    fn bar_number(&self, at: usize, cx: &App) -> Option<Div> {
+        (self.held == Some(Held::Bar)).then(|| number_badge(at, cx))
+    }
+
+    /// Shows numbers when Command, or Control elsewhere, is held for a moment: on the left side, and with a second key
+    /// on the title bar or the right side. Each edge counts for itself, so a new tool on one moves nothing on another.
+    fn modifiers(&mut self, event: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let m = event.modifiers;
+        let (main, right, other) = if cfg!(target_os = "macos") { (m.platform, m.control, m.shift) } else { (m.control, m.shift, m.platform) };
+        if !main {
+            self.spoiled = false;
+            return self.let_go(cx);
+        }
+        if other || (right && m.alt) || self.spoiled || !crate::settings::Settings::of(cx).hold_hints {
+            return self.let_go(cx);
+        }
+        let next = if m.alt { Held::Bar } else if right { Held::Right } else { Held::Left };
+        if self.held.is_some() {
+            self.held = Some(next);
+            return cx.notify();
+        }
+        // Long enough that an ordinary shortcut never makes them flash.
+        self.holding = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(350)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.held = Some(next);
+                cx.notify();
+            });
+        });
+    }
+
+    pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.holding = Task::ready(());
+        if self.held.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn move_tool(&mut self, tool: Tool, place: Place, cx: &mut Context<Self>) {
@@ -165,15 +280,15 @@ impl Workspace {
         let fill = |d: Div| if down { d.w_full().min_h(px(0.)) } else { d.h_full().min_w(px(0.)) };
         match tools[..] {
             [] => None,
-            [one] => Some(base.child(fill(self.island(one, cx)).flex_1())),
+            [one] => Some(base.child(fill(self.tool_panel(one, cx)).flex_1())),
             [first, second, ..] => {
                 let share = self.tools.share[dock as usize];
                 let bar = div().id(("share", dock as usize)).flex_none().on_drag(ShareDrag(dock), |_, _, _, cx| cx.new(|_| NoDrag));
                 let bar = if down { bar.h(px(6.)).w_full().cursor(CursorStyle::ResizeUpDown) } else { bar.w(px(6.)).h_full().cursor(CursorStyle::ResizeLeftRight) };
                 Some(
-                    base.child(fill(self.island(first, cx)).flex_basis(relative(share)).flex_shrink(1.))
+                    base.child(fill(self.tool_panel(first, cx)).flex_basis(relative(share)).flex_shrink(1.))
                         .child(bar)
-                        .child(fill(self.island(second, cx)).flex_basis(relative(1. - share)).flex_shrink(1.))
+                        .child(fill(self.tool_panel(second, cx)).flex_basis(relative(1. - share)).flex_shrink(1.))
                         .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<ShareDrag>, _, cx| {
                             if event.drag(cx).0 == dock {
                                 let (at, b) = (event.event.position, event.bounds);
@@ -259,7 +374,7 @@ impl Workspace {
         let measurable = run.as_ref().is_some_and(|r| self.can_profile(r, cx));
         let running = project.debug.is_some() || self.runs.get(self.run).is_some_and(|r| r.read(cx).is_running());
         let widget = |id: &'static str| {
-            div().id(id).h(px(28.)).px(px(8.)).flex().flex_none().items_center().gap(px(6.)).rounded(px(7.)).cursor_pointer().text_size(px(13.)).hover(|s| s.bg(theme.hover))
+            div().id(id).relative().h(px(28.)).px(px(8.)).flex().flex_none().items_center().gap(px(6.)).rounded(px(7.)).cursor_pointer().text_size(px(13.)).hover(|s| s.bg(theme.hover))
         };
         let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { 78. } else { 10. };
         div()
@@ -283,11 +398,14 @@ impl Workspace {
                         .child(div().max_w(px(240.)).truncate().child(git.branch.clone()))
                         .children(sync.map(|(n, glyph)| div().flex().items_center().text_size(px(11.)).text_color(theme.accent).child(small_icon(glyph, theme.accent).size(px(10.))).child(n.to_string())).collect::<Vec<_>>())
                         .child(small_icon("down", theme.muted).size(px(11.)))
+                        .children(self.bar_number(2, cx))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _, window, cx| this.branches(window, cx))),
                 )
             })
-            .child(div().flex_1())
+            .child(div().flex_1().min_w(px(0.)).flex().justify_center().when(matches!(self.held, Some(Held::Left)), |d| {
+                d.child(div().truncate().text_size(px(12.)).text_color(theme.muted).child(format!("{HOLD_BAR} for up here, {HOLD_RIGHT} for the right side")))
+            }))
             .child(
                 div()
                     .flex()
@@ -298,17 +416,18 @@ impl Workspace {
                         widget("run-config")
                             .child(div().max_w(px(220.)).truncate().child(run.as_ref().map_or("Choose what to run".to_string(), |r| r.name.clone())))
                             .child(small_icon("down", theme.muted).size(px(11.)))
+                            .children(self.bar_number(3, cx))
                             .on_click(cx.listener(|this, _, window, cx| this.choose_run(window, cx))),
                     ))
                     .when(run.is_some(), |d| {
-                        d.child(icon_button("run", "play", "Run", cx).child(div().absolute().child(icon("play", theme.added))).on_click(cx.listener(|this, _, window, cx| this.run_selected(false, window, cx))))
+                        d.child(icon_button("run", "play", "Run", cx).child(div().absolute().child(icon("play", theme.added))).relative().children(self.bar_number(4, cx)).on_click(cx.listener(|this, _, window, cx| this.run_selected(false, window, cx))))
                     })
-                    .when(debuggable, |d| d.child(icon_button("debug", "bug", "Debug", cx).on_click(cx.listener(|this, _, window, cx| this.run_selected(true, window, cx)))))
-                    .when(measurable, |d| d.child(icon_button("profile", "gauge", "Profile", cx).on_click(cx.listener(|this, _, window, cx| this.profile_selected(window, cx)))))
-                    .when(running, |d| d.child(icon_button("stop-run", "stop", "Stop", cx).child(div().absolute().child(icon("stop", theme.error))).on_click(cx.listener(|this, _, _, cx| this.stop_run(cx)))))
+                    .when(debuggable, |d| d.child(icon_button("debug", "bug", "Debug", cx).relative().children(self.bar_number(5, cx)).on_click(cx.listener(|this, _, window, cx| this.run_selected(true, window, cx)))))
+                    .when(measurable, |d| d.child(icon_button("profile", "gauge", "Profile", cx).relative().children(self.bar_number(6, cx)).on_click(cx.listener(|this, _, window, cx| this.profile_selected(window, cx)))))
+                    .when(running, |d| d.child(icon_button("stop-run", "stop", "Stop", cx).child(div().absolute().child(icon("stop", theme.error))).relative().children(self.bar_number(7, cx)).on_click(cx.listener(|this, _, _, cx| this.stop_run(cx)))))
                     .child(div().w(px(10.)))
-                    .child(icon_button("search", "search", "Search Everywhere (Shift twice)", cx).on_click(cx.listener(|this, _, window, cx| this.search_everywhere(0, window, cx))))
-                    .child(icon_button("settings", "settings", "Settings", cx).on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Appearance, window, cx)))),
+                    .child(icon_button("search", "search", "Find Anything (Shift twice)", cx).relative().children(self.bar_number(8, cx)).on_click(cx.listener(|this, _, window, cx| this.find_anything(0, window, cx))))
+                    .child(icon_button("settings", "settings", "Settings", cx).relative().children(self.bar_number(9, cx)).on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Appearance, window, cx)))),
             )
     }
 
@@ -359,7 +478,8 @@ impl Workspace {
                 .child(div().max_w(px(170.)).truncate().when(front, |d| d.font_weight(FontWeight::SEMIBOLD)).child(tab.name))
                 .when(!tab.parent.is_empty(), |d| d.child(div().max_w(px(90.)).truncate().text_size(px(11.5)).text_color(theme.faint).child(tab.parent)))
                 .when(tab.calls, |d| d.child(div().size(px(7.)).rounded_full().bg(theme.accent)))
-                .when(front, |d| d.child(small_icon("down", theme.muted).size(px(11.))))
+                .relative()
+                .when(front, |d| d.child(small_icon("down", theme.muted).size(px(11.))).children(self.bar_number(1, cx)))
                 .when(!tip.is_empty(), |d| d.tooltip(move |_, cx| tooltip(tip.clone().into(), cx)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.with_shell(window, cx, move |s, window, cx| s.close(i, window, cx))))
@@ -539,9 +659,9 @@ impl Workspace {
     fn render_pane(&self, index: usize, cx: &mut Context<Self>) -> Div {
         let theme = Theme::of(cx).clone();
         let pane = &self.panes[index];
-        let island = div().flex().flex_col().rounded(px(10.)).overflow_hidden().bg(theme.editor);
+        let frame = div().flex().flex_col().rounded(px(10.)).overflow_hidden().bg(theme.editor);
         let Some(tab) = pane.tabs.get(pane.active) else {
-            return island.relative().child(self.welcome(cx)).when(cx.has_active_drag(), |d| d.children(self.drop_zones(index, cx)));
+            return frame.relative().child(self.welcome(cx)).when(cx.has_active_drag(), |d| d.children(self.drop_zones(index, cx)));
         };
         let conflict = match tab {
             Tab::Editor { editor, .. } if editor.read(cx).buffer.read(cx).conflict => Some(editor.read(cx).buffer.clone()),
@@ -634,7 +754,7 @@ impl Workspace {
             _ => (None, None),
         };
         let state = state.filter(|_| pane.find.is_none());
-        island
+        frame
             .child(div().relative().flex_none().child(self.tab_bar(index, cx)).children(shapes))
             .children(banner)
             .children(clash)
@@ -689,8 +809,9 @@ impl Workspace {
             div().w(px(290.)).flex().justify_between().child(div().text_color(theme.muted).child(name.to_string())).child(div().font_family(CODE_FONT).text_size(px(12.)).text_color(theme.accent).child(keys))
         };
         center
-            .child(line("Search everywhere", "Shift Shift".into()))
+            .child(line("Find anything", "Shift Shift".into()))
             .children(rows.into_iter().map(|(name, action)| line(name, crate::dialogs::shortcut(&*action, cx).unwrap_or_default())))
+            .child(line("Numbers for the tools", format!("Hold {HOLD}")))
     }
 
     /// Tabs of terminals or program output.
@@ -790,9 +911,9 @@ impl Workspace {
         }
     }
 
-    fn island(&self, tool: Tool, cx: &mut Context<Self>) -> Div {
+    fn tool_panel(&self, tool: Tool, cx: &mut Context<Self>) -> Div {
         let theme = Theme::of(cx).clone();
-        div().rounded(px(10.)).overflow_hidden().bg(theme.island).text_color(theme.text).child(self.tool_view(tool, cx))
+        div().rounded(px(10.)).overflow_hidden().bg(theme.panel).text_color(theme.text).child(self.tool_view(tool, cx))
     }
 
     fn divider(&self, dock: Dock) -> Stateful<Div> {
@@ -854,8 +975,7 @@ impl Workspace {
         });
         let activity = working.filter(|_| indexing.is_none());
         let missing = project.server_status.iter().find_map(|(name, s)| matches!(s, Status::Missing { .. }).then(|| name.clone()));
-        let own = usage::format(project.memory);
-        let engines: Vec<String> = project.engines.iter().filter(|e| e.2 > 0).map(|(name, _, bytes)| format!("{name} {}", usage::format(*bytes))).collect();
+        let using = usage::format(self.memory_rows(cx.entity().downgrade(), cx).iter().map(|r| r.bytes).sum());
         div()
             .h(px(28.))
             .flex_none()
@@ -903,10 +1023,9 @@ impl Workspace {
                     .items_center()
                     .gap(px(5.))
                     .cursor_pointer()
-                    .tooltip(|_, cx| tooltip("Memory in use. Click for each process.".into(), cx))
-                    .child(small_icon("gauge", theme.muted).size(px(13.)))
-                    .child(std::iter::once(own).chain(engines).collect::<Vec<_>>().join("  +  "))
-                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.engine_menu(event.position(), window, cx))),
+                    .tooltip(move |_, cx| tooltip(format!("Memory: {using}. Click for each process.").into(), cx))
+                    .child(small_icon("memory", if matches!(self.overlay, Some((Overlay::Memory, _))) { theme.accent } else { theme.muted }).size(px(15.)))
+                    .on_click(cx.listener(|this, _, window, cx| this.show_memory(window, cx))),
             )
     }
 
@@ -936,25 +1055,119 @@ impl Workspace {
         self.show_menu(at, items, window, cx);
     }
 
-    pub fn engine_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let project = self.project.read(cx);
-        let mut items = vec![MenuItem::new(format!("Phoenix  {}", usage::format(project.memory)), |_, _, _| {})];
-        if let Some(index) = &project.index {
-            let stats = index.stats();
-            items.push(MenuItem::new(format!("Index on disk  {}, {} files, {} symbols", usage::format(stats.disk_bytes as u64), usage::thousands(stats.files), usage::thousands(stats.symbols)), move |w, window, cx| w.index_menu(at, window, cx)));
-            items.push(MenuItem::separator());
+    /// The texts that came with the parts Phoenix is made of. A copy built by hand may not have them beside it.
+    fn show_licences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let file = phoenix_core::paths::catalog_dir().and_then(|d| Some(d.parent()?.join("THIRD-PARTY-LICENSES.txt"))).filter(|f| f.is_file());
+        match file {
+            Some(file) => self.open_path(&file, None, false, window, cx),
+            None => self.show_toast("This copy was built without them. tools/licenses writes the file.".into(), false, cx),
         }
-        let plugin_names: Vec<(String, String)> = self.plugins.read(cx).list.iter().map(|p| (p.1.name.clone(), p.1.id.clone())).collect();
-        for (name, _, bytes) in project.engines.iter().filter(|e| e.2 > 0 && e.0 != "Agent" && e.0 != "Debugger") {
-            let server = name.clone();
-            if let Some((_, id)) = plugin_names.iter().find(|p| p.0 == *name).cloned() {
-                items.push(MenuItem::new(format!("Stop {name}  {}", usage::format(*bytes)), move |w, _, cx| w.plugins.update(cx, |p, cx| p.stop(&id, cx))));
-                continue;
+    }
+
+    pub fn show_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.focus.clone();
+        self.set_overlay(Overlay::Memory, focus, Vec::new(), window, cx);
+    }
+
+    /// Every process Phoenix is and has started, in all projects of this window, the largest first.
+    fn memory_rows(&self, own: WeakEntity<Workspace>, cx: &App) -> Vec<MemoryRow> {
+        let mut rows = vec![MemoryRow { name: "Phoenix".into(), about: "the app itself".into(), bytes: self.project.read(cx).memory, stop: None }];
+        let mut add = |w: &Workspace, handle: WeakEntity<Workspace>, place: Option<String>| {
+            let plugins = w.plugins.read(cx);
+            for (name, _, bytes) in w.project.read(cx).engines.iter().filter(|e| e.2 > 0) {
+                let plugin = plugins.list.iter().find(|p| p.1.name == *name).map(|p| p.1.id.clone());
+                let kind = match (name.as_str(), &plugin) { ("Agent", _) => "agent", ("Debugger", _) => "debugger", (_, Some(_)) => "plugin", _ => "language server" };
+                let about = place.as_ref().map_or(kind.to_string(), |p| format!("{kind} in {p}"));
+                let stop = (kind == "plugin" || kind == "language server").then(|| (handle.clone(), name.clone(), plugin));
+                rows.push(MemoryRow { name: name.clone(), about, bytes: *bytes, stop });
             }
-            items.push(MenuItem::new(format!("Stop {name}  {}", usage::format(*bytes)), move |w, _, cx| w.project.read(cx).servers.stop(&server)));
+        };
+        let shell = self.shell.as_ref().and_then(|s| s.upgrade());
+        let rooms = shell.as_ref().map(|s| s.read(cx));
+        let many = rooms.is_some_and(|s| s.rooms.len() > 1);
+        let name = |i: usize| rooms.filter(|_| many).map(|s| s.name(i).0);
+        add(self, own, rooms.and_then(|s| name(s.active)));
+        for (i, room) in rooms.into_iter().flat_map(|s| s.rooms.iter().enumerate().filter(|r| r.0 != s.active)) {
+            if let Some(w) = &room.workspace {
+                add(w.read(cx), w.downgrade(), name(i));
+            }
         }
-        items.push(MenuItem::new("Performance settings…", |w, window, cx| w.open_settings(Page::Intelligence, window, cx)));
-        self.show_menu(at, items, window, cx);
+        rows[1..].sort_by_key(|r| std::cmp::Reverse(r.bytes));
+        rows
+    }
+
+    fn render_memory(&self, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::of(cx).clone();
+        let rows = self.memory_rows(cx.entity().downgrade(), cx);
+        let total: u64 = rows.iter().map(|r| r.bytes).sum();
+        let largest = rows.iter().map(|r| r.bytes).max().unwrap_or(1).max(1);
+        let alone = rows.len() == 1;
+        let list: Vec<_> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let group = SharedString::from(format!("memory-{i}"));
+                let share = (row.bytes as f32 / largest as f32).max(0.01);
+                div()
+                    .group(group.clone())
+                    .px(px(14.))
+                    .py(px(6.))
+                    .child(
+                        div()
+                            .h(px(22.))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(div().flex_none().max_w(px(170.)).truncate().child(row.name))
+                            .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(12.)).text_color(theme.muted).child(row.about))
+                            .children(row.stop.map(|(workspace, name, plugin)| {
+                                icon_button(("memory-stop", i), "stop", "Stop it. It comes back when it is needed.", cx).size(px(20.)).invisible().group_hover(group, |s| s.visible()).on_click(cx.listener(move |this, _, window, cx| {
+                                    let (name, plugin, own) = (name.clone(), plugin.clone(), cx.entity_id());
+                                    let act = move |w: &mut Workspace, cx: &mut Context<Workspace>| match &plugin {
+                                        Some(id) => w.plugins.update(cx, |p, cx| p.stop(id, cx)),
+                                        None => w.project.read(cx).servers.stop(&name),
+                                    };
+                                    // This workspace is busy with the click and cannot be asked through its handle.
+                                    if workspace.entity_id() == own { act(this, cx) } else { let _ = workspace.update(cx, act); }
+                                    let _ = window;
+                                    cx.notify();
+                                }))
+                            }))
+                            .child(div().flex_none().font_family(CODE_FONT).text_size(px(12.)).child(usage::format(row.bytes))),
+                    )
+                    .child(div().h(px(3.)).w_full().rounded_full().bg(theme.hover).child(div().h_full().w(relative(share)).rounded_full().bg(if i == 0 { theme.accent } else { theme.changed })))
+            })
+            .collect();
+        let index = self.project.read(cx).index.as_ref().map(|index| {
+            let stats = index.stats();
+            let size = if stats.disk_bytes < 1 << 20 { "under 1 MB".to_string() } else { usage::format(stats.disk_bytes as u64) };
+            format!("Index of this project: {size} on disk, {} files, {} symbols", usage::thousands(stats.files), usage::thousands(stats.symbols))
+        });
+        let idle = crate::settings::Settings::of(cx).idle_minutes;
+        popup(cx)
+            .w(px(380.))
+            .py(px(6.))
+            .text_size(px(13.))
+            .child(
+                div().px(px(14.)).h(px(34.)).flex().items_center().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Memory")).when(!alone, |d| d.child(div().font_family(CODE_FONT).font_weight(FontWeight::BOLD).child(usage::format(total)))),
+            )
+            .child(div().id("memory-list").max_h(px(320.)).overflow_y_scroll().children(list))
+            .child(div().my(px(6.)).h(px(1.)).bg(theme.border))
+            .children(index.map(|text| {
+                div().id("memory-index").mx(px(6.)).px(px(8.)).py(px(4.)).rounded(px(6.)).cursor_pointer().hover(|s| s.bg(theme.hover)).text_size(px(12.)).text_color(theme.muted).child(text).on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                    let at = event.position();
+                    this.dismiss(window, cx);
+                    this.index_menu(at, window, cx);
+                }))
+            }))
+            .child(
+                div().px(px(14.)).pt(px(3.)).pb(px(4.)).flex().items_center().gap(px(10.)).text_size(px(12.)).text_color(theme.muted).child(div().flex_1().child(format!("Language servers stop after {idle} quiet minutes."))).child(
+                    div().id("memory-settings").cursor_pointer().text_color(theme.accent).child("Settings").on_click(cx.listener(|this, _, window, cx| {
+                        this.dismiss(window, cx);
+                        this.open_settings(Page::Intelligence, window, cx)
+                    })),
+                ),
+            )
     }
 
     fn install_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -997,6 +1210,10 @@ impl Workspace {
             let menu = anchored().position(*at).snap_to_window_with_margin(px(8.)).child(menu);
             return Some(shade.on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| this.dismiss(window, cx))).child(menu).into_any_element());
         }
+        if let Overlay::Memory = overlay {
+            let panel = div().absolute().right(px(10.)).bottom(px(34.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.render_memory(cx));
+            return Some(shade.child(panel).into_any_element());
+        }
         let (content, top) = match overlay {
             Overlay::Picker(picker) => (picker.clone().into_any_element(), 0.13),
             Overlay::Find(dialog) => (dialog.clone().into_any_element(), 0.09),
@@ -1005,7 +1222,7 @@ impl Workspace {
             Overlay::Settings(view) => (view.clone().into_any_element(), 0.1),
             Overlay::Projects(view) => (view.clone().into_any_element(), 0.12),
             Overlay::Prompt(prompt) => (self.render_prompt(prompt, cx).into_any_element(), 0.24),
-            Overlay::Menu(..) => return None,
+            Overlay::Menu(..) | Overlay::Memory => return None,
         };
         // Clicks inside must not reach the shade.
         let content = div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(content);
@@ -1092,11 +1309,11 @@ impl Workspace {
             };
         }
         on!(root,
-            SearchEverywhere => |t, w, cx| t.search_everywhere(0, w, cx);
-            GoToType => |t, w, cx| t.search_everywhere(1, w, cx);
-            GoToFile => |t, w, cx| t.search_everywhere(2, w, cx);
-            GoToSymbol => |t, w, cx| t.search_everywhere(3, w, cx);
-            FindAction => |t, w, cx| t.search_everywhere(4, w, cx);
+            FindAnything => |t, w, cx| t.find_anything(0, w, cx);
+            GoToType => |t, w, cx| t.find_anything(1, w, cx);
+            GoToFile => |t, w, cx| t.find_anything(2, w, cx);
+            GoToSymbol => |t, w, cx| t.find_anything(3, w, cx);
+            FindCommand => |t, w, cx| t.find_anything(4, w, cx);
             RecentFiles => |t, w, cx| t.recent_files(w, cx);
             FileStructure => |t, w, cx| t.file_structure(w, cx);
             FindInFiles => |t, w, cx| t.find_in_files(None, w, cx);
@@ -1186,7 +1403,7 @@ impl Workspace {
             BiggerText => |t, _w, cx| t.resize_text(1., cx);
             SmallerText => |t, _w, cx| t.resize_text(-1., cx);
             AskAgent => |t, w, cx| t.ask_agent(None, w, cx);
-            About => |t, w, cx| t.confirm(concat!("Phoenix ", env!("CARGO_PKG_VERSION")), "A fast native window into your projects. Open source under the Apache License 2.0.", "OK", w, cx, |_, _, _| {});
+            About => |t, w, cx| t.confirm(concat!("Phoenix ", env!("CARGO_PKG_VERSION")), "A fast native window into your projects. Open source under the Apache License 2.0. The licences of everything inside are under Find Command, Open Source Licences.", "OK", w, cx, |_, _, _| {});
             Preferences => |t, w, cx| t.open_settings(Page::Appearance, w, cx);
             TogglePreview => |t, _w, cx| {
                 let now = t.active_editor().and_then(|e| t.previews.get(&e.entity_id()).map(|p| p.read(cx).shown)).unwrap_or(Shown::Source);
@@ -1214,9 +1431,10 @@ impl Workspace {
             Worktrees => |t, w, cx| t.worktrees(w, cx);
             CheckAllFiles => |t, _w, cx| { t.show_tool(Tool::Problems, cx); t.project.update(cx, |p, cx| p.check_everything(cx).detach()) };
             CheckUpdates => |t, w, cx| t.check_updates(w, cx);
+            Licences => |t, w, cx| t.show_licences(w, cx);
             IndexActivity => |t, w, cx| { let s = w.viewport_size(); t.index_menu(point(s.width - px(460.), s.height - px(30.)), w, cx) };
             PauseIndexing => |t, _w, cx| t.project.update(cx, |p, cx| p.pause_indexing(cx));
-            Engines => |t, w, cx| { let s = w.viewport_size(); t.engine_menu(point(s.width - px(300.), s.height - px(30.)), w, cx) };
+            Engines => |t, w, cx| t.show_memory(w, cx);
             OpenFile => |_t, w, cx| {
                 let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
                 cx.spawn_in(w, async move |this, cx| if let Ok(Ok(Some(paths))) = paths.await {
@@ -1224,6 +1442,8 @@ impl Workspace {
                 }).detach()
             };
         )
+        .on_action(cx.listener(|this, pick: &PickTool, window, cx| this.pick_tool(pick.at, pick.right, window, cx)))
+        .on_action(cx.listener(|this, pick: &PickFromBar, window, cx| this.pick_from_bar(pick.at, window, cx)))
         .on_action(cx.listener(|this, command: &crate::plugins::PluginCommand, _, cx| this.plugin_command(&command.name, cx)))
         .on_action(cx.listener(|this, _: &editor::Escape, window, cx| {
             if this.overlay.is_some() {
@@ -1322,6 +1542,11 @@ impl Render for Workspace {
             .font(Font { features: FontFeatures::disable_ligatures(), ..font(crate::assets::UI_FONT) })
             .text_size(px(13.))
             .line_height(px(18.))
+            .on_modifiers_changed(cx.listener(Self::modifiers))
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.spoiled = true;
+                this.let_go(cx)
+            }))
             .on_drag_move(cx.listener(Self::drag))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 for path in paths.paths() {

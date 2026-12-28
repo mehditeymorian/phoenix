@@ -141,7 +141,7 @@ impl LogPanel {
         let graph = self.graph.clone();
         let widest = graph.iter().flat_map(|r| r.lines.iter().map(|l| l.1).chain([r.lane])).max().unwrap_or(0).min(MOST_LANES);
         let inks = [theme.accent, theme.warning, theme.changed, theme.added, theme.error, theme.code(phoenix_core::pack::Style::Constant), theme.code(phoenix_core::pack::Style::Number)];
-        let back = theme.island;
+        let back = theme.panel;
         let drawing = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {

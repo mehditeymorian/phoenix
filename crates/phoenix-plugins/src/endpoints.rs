@@ -107,7 +107,7 @@ impl Plugin for Endpoints {
         let mut rows = vec![ui::input("filter", "Filter, then Enter: post orders", &self.filter), ui::muted(if words.is_empty() { count(self.found.len(), "endpoint") } else { format!("{} of {}", shown.len(), count(self.found.len(), "endpoint")) })];
         rows.extend(shown.into_iter().take(500).map(|e| {
             let tone = match e.method.as_str() { "GET" | "HEAD" => "good", "DELETE" => "bad", "POST" | "PUT" | "PATCH" => "waiting", _ => "" };
-            ui::tone(ui::row(format!("{:<6} {}", e.method, e.path), format!("{}:{}", e.file.rsplit('/').next().unwrap_or(&e.file), e.line), "send", "open", json!([e.file, e.line])), tone)
+            ui::tone(ui::row(format!("{:<6} {}", e.method, e.path), format!("{}:{}", e.file.rsplit('/').next().unwrap_or(&e.file), e.line), "route", "open", json!([e.file, e.line])), tone)
         }));
         Ok(ui::column(rows))
     }

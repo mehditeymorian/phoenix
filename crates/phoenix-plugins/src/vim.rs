@@ -43,7 +43,7 @@ pub enum Host {
     Marked(Vec<Range<usize>>),
     /// Comment or uncomment these lines.
     Comment(Range<usize>),
-    /// One of Phoenix's own commands, by the name Find Action shows.
+    /// One of Phoenix's own commands, by the name Find Command shows.
     Command(String),
     Open(String),
     Save,
@@ -821,7 +821,7 @@ impl Vim {
                 desk.replace(range.clone(), &new);
                 desk.at = if lines { start.min(desk.text.len()) } else { range.start };
             }
-            "=" => { desk.host.push(Host::Command("Reformat Code".into())); desk.at = range.start }
+            "=" => { desk.host.push(Host::Command("Format Code".into())); desk.at = range.start }
             "gc" => { desk.host.push(Host::Comment(range.start..desk.before(range.end).max(range.start))); desk.at = range.start }
             _ => {}
         }

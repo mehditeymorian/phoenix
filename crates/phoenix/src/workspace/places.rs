@@ -141,7 +141,7 @@ impl Workspace {
         if places.is_empty() {
             return self.show_toast("Nowhere else yet".into(), false, cx);
         }
-        self.pick_place("Recent Locations", places, window, cx);
+        self.pick_place("Recent Places", places, window, cx);
     }
 
     // ---------------------------------------------------------------- copied and scratch text

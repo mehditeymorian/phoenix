@@ -1,6 +1,4 @@
 id = "rainbow"
-name = "Rainbow Brackets"
+name = "Bracket Colours"
 description = "Each depth of brackets has its own colour, and one without a partner is red. Choose your own colours with rainbow = [\"#d08770\", …] in the settings file."
-like = "Rainbow Brackets"
-paid = "partly paid"
 features = ["rainbow"]

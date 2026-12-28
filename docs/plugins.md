@@ -2,30 +2,30 @@
 
 ## The eighteen that come with Phoenix
 
-They are off until you add them under Settings > Plugins, and they are offered when you open a file they are for. Nothing is downloaded. Each is Phoenix's own work, made for the same need as a well-known JetBrains plugin.
+They are off until you add them under Settings > Plugins, and they are offered when you open a file they are for. Nothing is downloaded. Each is Phoenix's own work.
 
-| Plugin | Does the work of | What it costs there |
-|---|---|---|
-| Review Changes | nothing quite like it | |
-| Agent Sessions | the plugins of Claude Code and Codex | free |
-| GitHub | GitHub | free |
-| Project Overview | Statistic | free |
-| Endpoints | Endpoints | needs a paid IDE |
-| Dependencies | Package Checker | free |
-| Secret Scan | GitGuardian | free |
-| Project Linters | SonarQube for IDE | free |
-| HTTP Client | HTTP Client | needs a paid IDE |
-| Vim Keys | IdeaVim | free |
-| Docker | Docker | free |
-| Environment Files | .env files | free |
-| Git Line Notes | GitToolBox | partly paid |
-| Rainbow Brackets | Rainbow Brackets | partly paid |
-| JSON Tools | Advanced JSON Studio | partly paid |
-| Text Tools | String Manipulation | free |
-| Ignore Files | .ignore | free |
-| Log Colours | ANSI Highlighter Premium | paid |
+| Plugin | What it does |
+|---|---|
+| Review Changes | What changed since you last looked, committed or not |
+| Agent Sessions | What Claude Code, Codex and Gemini CLI did in this project |
+| GitHub | Pull requests, their checks, and the log of a failed run |
+| Project Overview | What a project is made of and where it moves |
+| Endpoints | Every route, found without building |
+| Dependencies | Newer versions and known security holes |
+| Secret Scan | Keys and passwords before they are committed |
+| Project Linters | Runs the linters a project already uses |
+| HTTP Client | Requests in `.http` files, with variables and chained answers |
+| Vim Keys | Modes, operators, text objects, registers, macros |
+| Docker | Containers, images, Compose and logs |
+| Environment Files | Doubled and missing names in `.env` |
+| Git Line Notes | Who changed this line, and fetching in the background |
+| Bracket Colours | A colour for each depth |
+| JSON Tools | Format, query, convert, write types |
+| Text Tools | Case, encodings, hashes, series |
+| Ignore Files | Why a file is ignored, and current templates |
+| Log Colours | Levels and terminal colours |
 
-Most are programs like yours: `phoenix plugin http` speaks the protocol below. Their source is in [`crates/phoenix-plugins`](../crates/phoenix-plugins), a good start for a plugin in Rust. Vim Keys, Rainbow Brackets, Log Colours and Git Line Notes only switch on abilities of the editor, because they act on every key or every drawn line.
+Most are programs like yours: `phoenix plugin http` speaks the protocol below. Their source is in [`crates/phoenix-plugins`](../crates/phoenix-plugins), a good start for a plugin in Rust. Vim Keys, Bracket Colours, Log Colours and Git Line Notes only switch on abilities of the editor, because they act on every key or every drawn line.
 
 **Review Changes** compares the project with the last time you looked, not with the last commit, so nothing an agent committed goes by unseen. It keeps that memory in Phoenix's cache, with Git objects and an index of its own: your repository, index and stashes are never touched.
 
@@ -33,7 +33,7 @@ Most are programs like yours: `phoenix plugin http` speaks the protocol below. T
 
 **Dependencies** sends the names and versions of packages to the registries and to osv.dev, and only when you press the button. **GitHub** uses your own `gh` and changes nothing there. **Project Linters** runs configuration that belongs to the project, so it starts only when you ask.
 
-Vim Keys reads mappings from `vimrc` in the settings folder, else `~/.ideavimrc`, else `~/.vimrc`. `:action Find Usages<CR>` runs any command by the name Find Action shows. Not there yet: block selection (Ctrl+V) and `:g` with anything but `d` and `s`.
+Vim Keys reads mappings from `vimrc` in the settings folder, else `~/.ideavimrc`, else `~/.vimrc`. `:action Find Usages<CR>` runs any command by the name Find Command shows. Not there yet: block selection (Ctrl+V) and `:g` with anything but `d` and `s`.
 
 ## Writing one
 
@@ -58,7 +58,7 @@ files = ["*.http"]           # its own files: opening one starts it
 completes = true             # asked for completion in its own files,
 completes_after = ["env"]    # and in others after one of these
 
-[[commands]]                 # listed in Search Everywhere
+[[commands]]                 # listed in Find Anything
 id = "sort"
 title = "Sort Lines"
 keys = "cmd-alt-shift-s"     # optional; cmd is Control on Linux

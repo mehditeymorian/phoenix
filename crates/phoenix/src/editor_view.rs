@@ -1193,7 +1193,7 @@ fn completion_badge(kind: u8, cx: &App) -> AnyElement {
         13 | 20 => Enum,
         21 | 12 => Constant,
         22 => Struct,
-        14 => return icon("structure", Theme::of(cx).muted).into_any_element(),
+        14 => return icon("key", Theme::of(cx).muted).into_any_element(),
         15 => return icon("bulb", Theme::of(cx).muted).into_any_element(),
         _ => return icon("file", Theme::of(cx).faint).into_any_element(),
     };

@@ -152,7 +152,7 @@ impl Editor {
                     self.select(vec![Selection::caret(at)], Reveal::Fit, cx);
                 }
                 Host::Command(name) => {
-                    let found = crate::keymap::commands().into_iter().find(|c| c.1.eq_ignore_ascii_case(&name));
+                    let found = crate::keymap::commands().into_iter().find(|c| c.1.eq_ignore_ascii_case(crate::keymap::current_name(&name)));
                     match found {
                         Some((_, _, action)) => window.dispatch_action(action, cx),
                         None => cx.emit(crate::editor::EditorEvent::Say(format!("Phoenix has no command called {name}"))),
