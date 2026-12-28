@@ -38,6 +38,25 @@ pub struct Manifest {
     pub events: Vec<String>,
     #[serde(default)]
     pub snippets: Vec<Snippet>,
+    /// Names of files it is for, such as `*.http`. Opening one starts it, and offers it to those who lack it.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Asked for completion: always in its own files, and elsewhere after one of `completes_after`.
+    #[serde(default)]
+    pub completes: bool,
+    #[serde(default)]
+    pub completes_after: Vec<String>,
+    /// One sentence shown above such a file to those who lack the plugin.
+    #[serde(default)]
+    pub offer: String,
+    /// Abilities of the editor itself that it switches on: `vim`, `rainbow`, `log`, `line-blame`, `auto-fetch`.
+    #[serde(default)]
+    pub features: Vec<String>,
+    /// For the plugins that come with Phoenix: what people know it as elsewhere, and what that costs there.
+    #[serde(default)]
+    pub like: String,
+    #[serde(default)]
+    pub paid: String,
 }
 
 fn one() -> u32 {
@@ -77,8 +96,56 @@ pub struct Snippet {
     pub languages: Vec<String>,
 }
 
+/// The plugins that come with Phoenix, most wanted first. They are part of the program: nothing is downloaded, and
+/// they are off until the user adds them.
+const BUILT_IN: [(&str, &str); 10] = [
+    ("http", include_str!("../../../plugins/built-in/http.toml")),
+    ("vim", include_str!("../../../plugins/built-in/vim.toml")),
+    ("docker", include_str!("../../../plugins/built-in/docker.toml")),
+    ("env", include_str!("../../../plugins/built-in/env.toml")),
+    ("blame", include_str!("../../../plugins/built-in/blame.toml")),
+    ("rainbow", include_str!("../../../plugins/built-in/rainbow.toml")),
+    ("json", include_str!("../../../plugins/built-in/json.toml")),
+    ("text", include_str!("../../../plugins/built-in/text.toml")),
+    ("ignore", include_str!("../../../plugins/built-in/ignore.toml")),
+    ("log", include_str!("../../../plugins/built-in/log.toml")),
+];
+/// How the list of installed plugins names them, in place of a folder.
+const INSIDE: &str = "phoenix:";
+
+pub fn inside(path: &Path) -> Option<&str> {
+    path.to_str()?.strip_prefix(INSIDE)
+}
+
+/// Every plugin that comes with Phoenix.
+pub fn catalog() -> Vec<(PathBuf, Manifest)> {
+    BUILT_IN.iter().filter_map(|(id, _)| { let path = PathBuf::from(format!("{INSIDE}{id}")); Some((path.clone(), Manifest::read(&path).ok()?)) }).collect()
+}
+
+/// Those of them the user has not added.
+pub fn offered() -> Vec<(PathBuf, Manifest)> {
+    let have: Vec<PathBuf> = read_list().plugin.into_iter().map(|p| p.path).collect();
+    catalog().into_iter().filter(|p| !have.contains(&p.0)).collect()
+}
+
+/// Whether a file name fits a pattern in which `*` stands for anything.
+pub fn fits(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == name,
+        Some((head, tail)) => name.strip_prefix(head).is_some_and(|rest| if tail.contains('*') { (0..=rest.len()).any(|i| rest.is_char_boundary(i) && fits(tail, &rest[i..])) } else { rest.ends_with(tail) }),
+    }
+}
+
 impl Manifest {
+    pub fn is_for(&self, path: &Path) -> bool {
+        path.file_name().is_some_and(|n| self.files.iter().any(|p| fits(p, &n.to_string_lossy())))
+    }
+
     pub fn read(folder: &Path) -> Result<Self> {
+        if let Some(id) = inside(folder) {
+            let text = BUILT_IN.iter().find(|b| b.0 == id).with_context(|| format!("this Phoenix has no plugin called {id}"))?.1;
+            return Ok(toml::from_str(text)?);
+        }
         let text = std::fs::read_to_string(folder.join("plugin.toml")).with_context(|| format!("there is no plugin.toml in {}", folder.display()))?;
         let manifest: Self = toml::from_str(&text)?;
         let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
@@ -124,7 +191,7 @@ pub fn enabled() -> Vec<(PathBuf, Manifest)> {
 }
 
 pub fn add(folder: &Path) -> Result<Manifest> {
-    let folder = folder.canonicalize()?;
+    let folder = if inside(folder).is_some() { folder.to_path_buf() } else { folder.canonicalize()? };
     let manifest = Manifest::read(&folder)?;
     let mut list = read_list();
     // One plugin per id: a second copy replaces the first.
@@ -202,6 +269,11 @@ pub struct Running {
 impl Running {
     pub fn start(folder: &Path, manifest: &Manifest, root: Option<&Path>, emit: impl Fn(Event) + Send + 'static) -> Result<Arc<Self>> {
         let (program, args) = manifest.command.split_first().context("this plugin has no program")?;
+        // Those that come with Phoenix are this same program, in a process of their own.
+        let built_in = inside(folder).is_some();
+        let folder = if built_in { &crate::paths::cache_dir() } else { folder };
+        std::fs::create_dir_all(folder)?;
+        let program = if built_in { &std::env::current_exe()?.to_string_lossy().to_string() } else { program };
         // A program inside the plugin's folder is named relative to it.
         let own = folder.join(program);
         let program = if own.is_file() { own.to_string_lossy().to_string() } else { program.clone() };
@@ -221,6 +293,10 @@ impl Running {
 
     pub fn notify(&self, method: &str, params: Value) {
         self.peer.notify(method, params);
+    }
+
+    pub fn request(&self, method: &str, params: Value, reply: impl FnOnce(Result<Value>) + Send + 'static) {
+        self.peer.request(method, params, reply);
     }
 
     pub fn respond(&self, id: Value, result: Result<Value>) {
@@ -266,6 +342,21 @@ mod tests {
         for name in ["todo-list", "lines"] {
             assert_eq!(Manifest::read(&plugins.join(name)).unwrap().id, name);
             assert_eq!(std::fs::read_to_string(plugins.join(name).join("phoenix_plugin.py")).unwrap(), KIT, "{name} has an old kit");
+        }
+    }
+
+    #[test]
+    fn the_catalog_is_in_order() {
+        let all = catalog();
+        assert_eq!(all.len(), BUILT_IN.len());
+        for (path, m) in all {
+            assert_eq!(inside(&path), Some(m.id.as_str()));
+            assert!(!m.description.is_empty() && !m.like.is_empty() && m.command.is_empty() != m.features.is_empty(), "{}", m.id);
+            assert_eq!(m.offer.is_empty(), m.files.is_empty(), "{}", m.id);
+            assert!(m.command.is_empty() || m.command == ["phoenix", "plugin", &m.id]);
+        }
+        for (pattern, name, yes) in [("*.http", "a.http", true), ("*.http", "http", false), (".env.*", ".env.local", true), (".env", ".env.local", false), ("a*b*c", "axbyc", true), ("*", "x", true)] {
+            assert_eq!(fits(pattern, name), yes, "{pattern} {name}");
         }
     }
 

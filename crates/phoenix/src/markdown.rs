@@ -292,8 +292,13 @@ impl Default for Drawing {
 
 /// Short Markdown inside something else.
 pub fn render(text: &str, cx: &App) -> Div {
+    render_with(text, None, cx)
+}
+
+/// With languages at hand, code in it is coloured.
+pub fn render_with(text: &str, packs: Option<&Registry>, cx: &App) -> Div {
     let drawing = Drawing::default();
-    let blocks = parse(text, None).blocks;
+    let blocks = parse(text, packs).blocks;
     div().flex().flex_col().gap(px(8.)).line_height(relative(1.5)).children(blocks.into_iter().enumerate().map(|(i, (_, b))| block(&b, &format!("md{i}"), &drawing, cx)))
 }
 

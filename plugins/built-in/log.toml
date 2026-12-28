@@ -1,0 +1,8 @@
+id = "log"
+name = "Log Colours"
+description = "Shows terminal colour codes as colours instead of signs, and tells levels and times apart in logs without any."
+offer = "Show colour codes as colours, and tell errors and warnings apart."
+like = "ANSI Highlighter Premium"
+paid = "paid"
+features = ["log"]
+files = ["*.log", "*.ans"]

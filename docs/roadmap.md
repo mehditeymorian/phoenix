@@ -16,12 +16,13 @@ Researched in December 2026.
 | Languages | [Choosing an interpreter](https://intellij-support.jetbrains.com/hc/en-us/community/posts/22672224105106-Python-Interpreter-Management-is-a-bit-of-a-mess) is a chore. Lighter editors [download programs without asking](https://github.com/zed-industries/zed/issues/12589) | The nearest `.venv` is used. Servers and debuggers are installed when you say so, after showing the command, and the version before stays | 0.4 |
 | Saving | GoLand saves by itself and trusts [Local History](https://www.jetbrains.com/help/go/local-history.html) to undo it, but clears that history on every update | The same pair. History survives updates, and saving by itself never reformats while you type | 0.5 |
 | Opening on a Mac | Apps that are not notarised are refused, and [Homebrew no longer helps](https://github.com/Homebrew/brew/issues/20755) | An install script and updates from inside the app, neither of which macOS refuses | 0.5 |
+| Ten useful plugins | Bracket colours and blame styles [cost money](https://plugins.jetbrains.com/plugin/10080-rainbow-brackets), the HTTP client needs a paid IDE, `.ignore` templates grow old, Docker's client falls behind the daemon | All free and part of the app, off until added. Templates come fresh from GitHub, and Docker is the user's own command | 0.6 |
 
 Found in GoLand and added in 0.5: bookmarks, recent locations, TODO comments, paste from history, scratch files, quick definition, sticky lines, the problems widget, project switching, custom shortcuts.
 
 ## Later
 
-- From GoLand, not there yet: soft wrap, structural search, call hierarchy, an HTTP client, file watchers, run configurations you edit by hand.
+- From GoLand, not there yet: soft wrap, structural search, call hierarchy, file watchers, run configurations you edit by hand.
 
 - Notarisation, which needs a paid Apple Developer account.
 - Coverage for Python and JavaScript, and a debugger for Node.

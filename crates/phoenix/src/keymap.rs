@@ -133,6 +133,8 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "View", "Agent", AgentTool;
         "View", "Database", DatabaseTool;
         "View", "Hide or Restore All Tool Windows", HideTools;
+        "View", "Next Tab", NextEditorTab;
+        "View", "Previous Tab", PreviousEditorTab;
         "View", "Split Right", SplitRight;
         "View", "Split Down", SplitDown;
         "View", "Go to Next Split", NextSplit;

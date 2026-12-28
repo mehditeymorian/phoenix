@@ -19,7 +19,7 @@ class App:
     def __init__(self):
         self.root = None
         self._commands, self._panels, self._actions, self._events = {}, {}, {}, {}
-        self._next, self._waiting = 1, []
+        self._next, self._waiting, self._complete = 1, [], lambda context: []
 
     # ---- what you write
 
@@ -36,8 +36,13 @@ class App:
         return lambda f: self._actions.setdefault(name, f)
 
     def on(self, event):
-        """Runs on `saved` or `opened`, if plugin.toml lists it. Gets the file's path."""
+        """Runs on `opened`, `changed` or `saved`, if plugin.toml lists it. Gets the file's path."""
         return lambda f: self._events.setdefault(event, f)
+
+    def complete(self, f):
+        """Gives names for completion, as strings or (name, detail). Gets path, line and before, the start of the line."""
+        self._complete = f
+        return f
 
     # ---- what you can ask for
 
@@ -94,6 +99,23 @@ class App:
         """Marks lines. Items are (line, message) or (line, message, "warning"). Lines count from 1."""
         self.notify("problems", path=path, items=[{"line": i[0], "message": i[1], "severity": i[2] if len(i) > 2 else "error"} for i in items])
 
+    def decorate(self, path, marks):
+        """Draws on a file, in place of what this plugin drew there before. Marks are dicts with a line from 1 and
+        from, to and style (a colour, columns in UTF-8 bytes), or note (words after the line), or run and title (a
+        mark in the margin that runs a command)."""
+        self.notify("decorate", path=path, items=marks)
+
+    def scratch(self, extension, text):
+        """Opens a new scratch file."""
+        return self.call("editor/scratch", extension=extension, text=text)
+
+    def copy(self, text):
+        return self.call("clipboard/write", text=text)
+
+    def reveal(self, panel):
+        """Brings a window to the front."""
+        self.notify("panel/reveal", id=panel)
+
     def refresh(self, panel):
         """Draws a window again."""
         if panel in self._panels:
@@ -136,6 +158,9 @@ class App:
             self.refresh(params["id"])
         elif method == "panel/action":
             self._actions[params["action"]](params.get("value"))
+        elif method == "complete":
+            found = [i if isinstance(i, (list, tuple)) else (i, "") for i in self._complete(params)]
+            self._send({"id": message["id"], "result": [{"label": i[0], "detail": i[1]} for i in found]})
         elif method == "event":
             self._events[params["name"]](params["path"])
 
@@ -176,9 +201,10 @@ class Ui:
     def check(self, text, on, action, value=None):
         return {"type": "check", "text": text, "on": on, "action": action, "value": value}
 
-    def row(self, text, detail="", icon="", action=None, value=None, indent=0):
-        """One line of a list."""
-        return {"type": "row", "text": str(text), "detail": str(detail), "icon": icon, "action": action, "value": value, "indent": indent}
+    def row(self, text, detail="", icon="", action=None, value=None, indent=0, tone="", tools=()):
+        """One line of a list. The tone is good, waiting or bad. Tools are small buttons: (icon, hint, action)."""
+        tools = [{"icon": i, "hint": h, "action": a} for i, h, a in tools]
+        return {"type": "row", "text": str(text), "detail": str(detail), "icon": icon, "action": action, "value": value, "indent": indent, "tone": tone, "tools": tools}
 
     def bar(self, *children):
         """Pieces side by side."""

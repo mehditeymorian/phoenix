@@ -1,0 +1,6 @@
+id = "blame"
+name = "Git Line Notes"
+description = "Who changed the line at the caret, when and why, after its end. Fetches every 15 minutes, so the numbers beside the branch are true."
+like = "GitToolBox"
+paid = "partly paid"
+features = ["line-blame", "auto-fetch"]

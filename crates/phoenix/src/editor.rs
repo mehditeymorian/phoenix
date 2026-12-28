@@ -45,6 +45,11 @@ pub enum EditorEvent {
     RunMenu(u32, Point<Pixels>),
     GoToDefinition,
     ShowChange,
+    /// A click on a run mark a plugin made: plugin, command, line.
+    PluginRun(String, String, u32),
+    Say(String),
+    /// A path typed by the user, relative to the project.
+    Open(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -60,6 +65,8 @@ pub struct CompletionMenu {
     /// Where the word being completed starts.
     pub start: usize,
     pub scroll: UniformListScrollHandle,
+    /// Names of a plugin, which may hold signs such as - and $.
+    plain: bool,
 }
 
 impl CompletionMenu {
@@ -109,6 +116,8 @@ pub struct Editor {
     pub notes: std::collections::BTreeMap<u32, Vec<(String, Hsla)>>,
     /// How often each line ran, from the last coverage run.
     pub coverage: std::collections::BTreeMap<u32, u64>,
+    /// Who changed a line, shown faintly after it: (line, words).
+    pub whisper: Option<(u32, String)>,
     pub hover_line: Option<u32>,
     pub blink_on: bool,
     focused: bool,
@@ -174,6 +183,7 @@ impl Editor {
             bands: Vec::new(),
             notes: Default::default(),
             coverage: Default::default(),
+            whisper: None,
             hover_line: None,
             blink_on: true,
             focused: false,
@@ -232,6 +242,7 @@ impl Editor {
                 self.folded.retain(|f| f.1 < limit);
                 self.matches.clear();
                 self.blame = None;
+                self.whisper = None;
                 self.notes.clear();
                 self.coverage.clear();
                 cx.emit(EditorEvent::Changed);
@@ -534,6 +545,12 @@ impl Editor {
             if self.completion.is_none() {
                 self.request_completion(false, cx);
             }
+        } else if self.completion.as_ref().is_some_and(|m| m.plain) && "-$/".contains(c) {
+            self.filter_completion(cx);
+        } else if "\"'{ $".contains(c) && self.plugins(cx).is_some_and(|(path, plugins)| { let at = self.position(cx).line as usize; let b = self.buffer.read(cx); plugins.read(cx).completes(&path, &b.text()[b.line_range(at).start..self.head()]) }) {
+            // Where only a plugin can help, nothing needs to be typed first.
+            self.completion = None;
+            self.request_completion(false, cx);
         } else if c == '.' || c == ':' {
             self.completion = None;
             self.request_completion(false, cx);
@@ -727,7 +744,7 @@ impl Editor {
         self.edit_keeping_selections(edits, cx);
     }
 
-    fn toggle_comment(&mut self, _: &ToggleComment, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_comment(&mut self, _: &ToggleComment, _: &mut Window, cx: &mut Context<Self>) {
         let buffer = self.buffer.read(cx);
         let Some(manifest) = buffer.manifest.clone() else { return };
         let lines: Vec<usize> = self.selected_lines(buffer).into_iter().flatten().filter(|l| !buffer.line(*l).trim().is_empty()).collect();
@@ -871,7 +888,7 @@ impl Editor {
         self.select(results.iter().map(|r| Selection::caret(r.end)).collect(), Reveal::Fit, cx);
     }
 
-    fn undo_edit(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn undo_edit(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(selections) = self.buffer.update(cx, |b, cx| b.undo(cx)) {
             self.own_edits += 1;
             self.completion = None;
@@ -880,7 +897,7 @@ impl Editor {
         }
     }
 
-    fn redo_edit(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn redo_edit(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(selections) = self.buffer.update(cx, |b, cx| b.redo(cx)) {
             self.own_edits += 1;
             self.select(selections, Reveal::Fit, cx);
@@ -1037,6 +1054,43 @@ impl Editor {
     pub fn request_completion(&mut self, manual: bool, cx: &mut Context<Self>) {
         let head = self.head();
         let start = self.buffer.read(cx).word_at(head).start;
+        // A plugin may know better than a language server what goes into this text.
+        if self.mode == Mode::Code && let Some((path, plugins)) = self.plugins(cx) {
+            let line = self.position(cx).line;
+            let from = self.buffer.read(cx).line_range(line as usize).start;
+            let before = self.buffer.read(cx).text()[from..head].to_string();
+            if let Some(answer) = plugins.update(cx, |p, cx| p.complete(&path, before.clone(), line, cx)) {
+                self.request = cx.spawn(async move |this, cx| {
+                    let items = answer.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.head() != head {
+                            return;
+                        }
+                        if items.is_empty() {
+                            return this.complete_as_usual(manual, cx);
+                        }
+                        // The longest end of the line that one of the answers starts with: names here may hold - and $.
+                        let typed = before.char_indices().map(|(i, _)| i).find(|i| { let t = before[*i..].to_lowercase(); items.iter().any(|(l, _)| l.to_lowercase().starts_with(&t)) }).unwrap_or(before.len());
+                        let start = if typed < before.len() { from + typed } else { start };
+                        let items = items.into_iter().enumerate().map(|(i, (label, detail))| Completion { filter: label.clone(), sort: format!("{i:05}"), insert: label.clone(), label, detail, kind: 6, is_snippet: false, replace: None, extra: Vec::new(), raw: serde_json::Value::Null }).collect();
+                        this.completion = Some(CompletionMenu { all: items, shown: Vec::new(), selected: 0, start, scroll: UniformListScrollHandle::new(), plain: true });
+                        this.filter_completion(cx);
+                    });
+                });
+                return;
+            }
+        }
+        self.complete_as_usual(manual, cx)
+    }
+
+    /// The file's path and the plugins of its project.
+    fn plugins(&self, cx: &App) -> Option<(std::path::PathBuf, Entity<crate::plugins::Plugins>)> {
+        Some((self.buffer.read(cx).path.clone()?, self.project.as_ref()?.upgrade()?.read(cx).plugins.clone()?))
+    }
+
+    fn complete_as_usual(&mut self, manual: bool, cx: &mut Context<Self>) {
+        let head = self.head();
+        let start = self.buffer.read(cx).word_at(head).start;
         let prefix = self.buffer.read(cx).text()[start..head].to_string();
         let after_dot = self.buffer.read(cx).text()[..start].ends_with(['.', ':']);
         if !manual && prefix.is_empty() && !after_dot {
@@ -1090,7 +1144,7 @@ impl Editor {
             }));
         }
         self.completion =
-            Some(CompletionMenu { all: items, shown: Vec::new(), selected: 0, start, scroll: UniformListScrollHandle::new() });
+            Some(CompletionMenu { all: items, shown: Vec::new(), selected: 0, start, scroll: UniformListScrollHandle::new(), plain: false });
         self.filter_completion(cx);
     }
 
@@ -1102,7 +1156,7 @@ impl Editor {
             self.completion = None;
             return;
         };
-        if typed.contains(|c: char| !c.is_alphanumeric() && c != '_') {
+        if typed.contains(|c: char| !c.is_alphanumeric() && c != '_' && !(menu.plain && "-$/.".contains(c))) {
             self.completion = None;
             return cx.notify();
         }

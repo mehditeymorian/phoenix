@@ -195,6 +195,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1754,7 +1760,7 @@ dependencies = [
  "gpui_shared_string",
  "gpui_sum_tree",
  "gpui_util",
- "hashlink",
+ "hashlink 0.12.3",
  "heapless",
  "icu_segmenter",
  "inventory",
@@ -2234,6 +2240,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "foldhash 0.2.0",
+]
+
+[[package]]
+name = "hashlink"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7382cf6263419f2d8df38c55d7da83da5c18aef87fc7a7fc1fb1e344edfe14c1"
+dependencies = [
+ "hashbrown 0.15.5",
 ]
 
 [[package]]
@@ -3855,7 +3870,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -3868,6 +3883,7 @@ dependencies = [
  "notify",
  "phoenix-core",
  "phoenix-db",
+ "phoenix-plugins",
  "pulldown-cmark",
  "schemars",
  "serde",
@@ -3879,7 +3895,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3904,7 +3920,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-db"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "mysql",
@@ -3913,6 +3929,19 @@ dependencies = [
  "postgres-native-tls",
  "rusqlite",
  "serde",
+]
+
+[[package]]
+name = "phoenix-plugins"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "md-5",
+ "regex",
+ "serde_json",
+ "sha2 0.11.3",
+ "yaml-rust2",
 ]
 
 [[package]]
@@ -4441,7 +4470,7 @@ dependencies = [
  "bitflags",
  "fallible-iterator 0.3.0",
  "fallible-streaming-iterator",
- "hashlink",
+ "hashlink 0.12.3",
  "libsqlite3-sys",
  "smallvec",
 ]
@@ -6401,6 +6430,16 @@ name = "xmlwriter"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
+
+[[package]]
+name = "yaml-rust2"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2462ea039c445496d8793d052e13787f2b90e750b833afee748e601c17621ed9"
+dependencies = [
+ "arraydeque",
+ "hashlink 0.10.0",
+]
 
 [[package]]
 name = "yazi"

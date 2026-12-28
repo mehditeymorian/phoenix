@@ -271,6 +271,49 @@ pub fn enclosing(tree: &Tree, selection: Range<usize>) -> Option<Range<usize>> {
 }
 
 /// Multi-line blocks that can be folded, as (first line, last line).
+/// Brackets with how deep each pair is, in order. `None` is one without a partner. Those in text and comments are
+/// not brackets, and the tree knows the difference.
+pub fn brackets(tree: &Tree) -> Vec<(usize, Option<u8>)> {
+    let mut out: Vec<(usize, Option<u8>)> = Vec::new();
+    let mut open: Vec<(usize, &str)> = Vec::new();
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if node.child_count() == 0 && !node.is_named() && !node.is_missing() {
+            // Some grammars have tokens such as `${` or `#[`, whose last sign is the bracket.
+            let kind = node.kind();
+            let at = node.end_byte().saturating_sub(1);
+            match kind.chars().last() {
+                Some('(' | '[' | '{') => {
+                    open.push((out.len(), &kind[kind.len() - 1..]));
+                    out.push((at, None));
+                }
+                Some(close @ (')' | ']' | '}')) if kind.len() == 1 => {
+                    let partner = match close { ')' => "(", ']' => "[", _ => "{" };
+                    match open.iter().rposition(|o| o.1 == partner) {
+                        Some(i) => {
+                            let depth = Some(i.min(255) as u8);
+                            out[open[i].0].1 = depth;
+                            open.truncate(i);
+                            out.push((at, depth));
+                        }
+                        None => out.push((at, None)),
+                    }
+                }
+                _ => {}
+            }
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return out;
+            }
+        }
+    }
+}
+
 pub fn folds(tree: &Tree) -> Vec<(u32, u32)> {
     let mut folds: Vec<(u32, u32)> = Vec::new();
     let mut cursor = tree.walk();

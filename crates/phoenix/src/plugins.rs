@@ -28,6 +28,37 @@ pub enum PluginEvent {
     Ask { plugin: String, id: Value, method: String, params: Value },
     Changed,
     Message(String, bool),
+    /// Bring a window to the front, by `plugin/panel`.
+    Reveal(String),
+}
+
+/// What a plugin draws on a line, which counts from 0.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub line: u32,
+    pub what: Drawn,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Drawn {
+    Color(std::ops::Range<usize>, phoenix_core::pack::Style),
+    Note(String),
+    /// A run mark in the margin: the command, and words for it.
+    Run(String, String),
+}
+
+impl Mark {
+    fn read(v: &Value) -> Option<Self> {
+        let text = |key: &str| v[key].as_str().map(str::to_string);
+        let what = if let Some(style) = text("style") {
+            Drawn::Color(v["from"].as_u64()? as usize..v["to"].as_u64()? as usize, phoenix_core::pack::Style::named(&style)?)
+        } else if let Some(note) = text("note") {
+            Drawn::Note(note.chars().take(200).collect())
+        } else {
+            Drawn::Run(text("run")?, text("title").unwrap_or_default())
+        };
+        Some(Self { line: (v["line"].as_u64()? as u32).checked_sub(1)?, what })
+    }
 }
 
 struct Live {
@@ -38,6 +69,8 @@ struct Live {
 
 pub struct Plugins {
     pub list: Vec<(PathBuf, Manifest)>,
+    /// Those that come with Phoenix and are not added.
+    pub offered: Vec<(PathBuf, Manifest)>,
     live: HashMap<String, Live>,
     /// What each window shows, by `plugin/panel`.
     trees: HashMap<String, Value>,
@@ -45,6 +78,17 @@ pub struct Plugins {
     pub shown: std::collections::HashSet<String>,
     project: WeakEntity<Project>,
     _idle: Task<()>,
+    /// Tells of typing once it pauses.
+    typing: Task<()>,
+}
+
+/// Abilities of the editor that plugins have switched on.
+#[derive(Default, Clone)]
+pub struct Features(std::collections::HashSet<String>);
+impl Global for Features {}
+
+pub fn has(feature: &str, cx: &App) -> bool {
+    cx.try_global::<Features>().is_some_and(|f| f.0.contains(feature))
 }
 
 impl EventEmitter<PluginEvent> for Plugins {}
@@ -67,7 +111,7 @@ impl Plugins {
     pub fn new(project: &Entity<Project>, cx: &mut Context<Self>) -> Self {
         cx.subscribe(project, |this: &mut Self, _, event, cx| {
             if let ProjectEvent::Saved(path) = event {
-                this.tell("saved", path, cx);
+                this.tell("saved", path, false, cx);
             }
         })
         .detach();
@@ -84,7 +128,7 @@ impl Plugins {
                 }
             }
         });
-        let mut this = Self { list: Vec::new(), live: HashMap::new(), trees: HashMap::new(), shown: Default::default(), project: project.downgrade(), _idle: idle };
+        let mut this = Self { list: Vec::new(), offered: Vec::new(), live: HashMap::new(), trees: HashMap::new(), shown: Default::default(), project: project.downgrade(), _idle: idle, typing: Task::ready(()) };
         this.reload(cx);
         this
     }
@@ -96,12 +140,14 @@ impl Plugins {
         }
         self.trees.clear();
         self.list = plugin::enabled();
+        self.offered = plugin::offered();
         let mut keys = Vec::new();
         for (_, m) in &self.list {
             for a in m.actions.iter().filter(|a| !a.keys.is_empty()) {
                 keys.push((a.keys.clone(), PluginCommand { name: format!("{}/{}", m.id, a.id) }));
             }
         }
+        cx.set_global(Features(self.list.iter().flat_map(|(_, m)| m.features.clone()).collect()));
         cx.set_global(crate::keymap::PluginKeys(keys));
         crate::keymap::bind(cx);
         #[derive(serde::Deserialize, Default)]
@@ -187,6 +233,13 @@ impl Plugins {
             "panel/show" => {
                 self.trees.insert(format!("{id}/{}", text("id")), params["tree"].clone());
             }
+            "decorate" => {
+                let Some(project) = self.project.upgrade() else { return };
+                let marks = params["items"].as_array().into_iter().flatten().filter_map(Mark::read).collect();
+                let path = text("path");
+                project.update(cx, |p, cx| p.plugin_marks(id, &path, marks, cx));
+            }
+            "panel/reveal" => cx.emit(PluginEvent::Reveal(format!("{id}/{}", text("id")))),
             "problems" => {
                 let Some(project) = self.project.upgrade() else { return };
                 let items = params["items"].as_array().cloned().unwrap_or_default();
@@ -227,13 +280,60 @@ impl Plugins {
         }
     }
 
-    /// Tells the plugins that listen. A plugin that is not running is not started for this.
-    pub fn tell(&mut self, event: &str, path: &Path, cx: &mut Context<Self>) {
+    /// Tells the plugins that listen. One that is not running is started only for a file of its own kind.
+    pub fn tell(&mut self, event: &str, path: &Path, start: bool, cx: &mut Context<Self>) {
         let shown = self.project.upgrade().map(|p| p.read(cx).relative(path)).unwrap_or_default();
-        for (_, m) in &self.list {
-            if m.events.iter().any(|e| e == event) && let Some(live) = self.live.get(&m.id) {
-                live.running.notify("event", json!({ "name": event, "path": shown }));
+        let listening: Vec<(String, bool)> = self.list.iter().filter(|(_, m)| m.events.iter().any(|e| e == event)).map(|(_, m)| (m.id.clone(), m.is_for(path))).collect();
+        for (id, own) in listening {
+            // A running plugin hears of every file it asked for; `changed` comes often, so only of its own.
+            if (start && own) || (self.live.contains_key(&id) && (own || event != "changed")) {
+                if let Some(running) = self.start(&id, cx) {
+                    running.notify("event", json!({ "name": event, "path": shown }));
+                }
             }
+        }
+    }
+
+    pub fn typed(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !self.list.iter().any(|(_, m)| m.is_for(&path)) {
+            return;
+        }
+        self.typing = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+            let _ = this.update(cx, |this, cx| this.tell("changed", &path, true, cx));
+        });
+    }
+
+    /// Whether a plugin may know how `before`, the start of a line, goes on.
+    pub fn completes(&self, path: &Path, before: &str) -> bool {
+        self.completing(path, before).is_some()
+    }
+
+    fn completing(&self, path: &Path, before: &str) -> Option<String> {
+        self.list.iter().find(|(_, m)| m.completes && (m.is_for(path) || m.completes_after.iter().any(|t| before.contains(t.as_str())))).map(|(_, m)| m.id.clone())
+    }
+
+    /// Asks it. An answer that takes too long is not waited for.
+    pub fn complete(&mut self, path: &Path, before: String, line: u32, cx: &mut Context<Self>) -> Option<Task<Vec<(String, String)>>> {
+        let id = self.completing(path, &before)?;
+        let shown = self.project.upgrade()?.read(cx).relative(path);
+        let running = self.start(&id, cx)?;
+        let answer = ask(|reply| running.request("complete", json!({ "path": shown, "before": before, "line": line + 1 }), reply));
+        Some(cx.spawn(async move |_, cx| {
+            let limit = cx.background_executor().timer(Duration::from_millis(1500));
+            match futures::future::select(answer, Box::pin(limit)).await {
+                futures::future::Either::Left((Ok(Ok(value)), _)) => value.as_array().into_iter().flatten().filter_map(|v| Some((v["label"].as_str()?.to_string(), v["detail"].as_str().unwrap_or_default().to_string()))).collect(),
+                _ => Vec::new(),
+            }
+        }))
+    }
+
+    pub fn close_panel(&mut self, key: &str) {
+        if self.shown.remove(key)
+            && let Some((plugin, panel)) = key.split_once('/')
+            && let Some(live) = self.live.get(plugin)
+        {
+            live.running.notify("panel/close", json!({ "id": panel }));
         }
     }
 }
@@ -264,11 +364,19 @@ impl PluginPanel {
         let text = |key: &str| node[key].as_str().unwrap_or_default().to_string();
         let (action, value) = (node["action"].as_str().map(str::to_string), node["value"].clone());
         let name = SharedString::from(id.to_string());
+        let tone = match node["tone"].as_str() { Some("good") => Some(theme.added), Some("bad") => Some(theme.error), Some("waiting") => Some(theme.warning), _ => None };
+        let action = action.filter(|a| !a.is_empty());
         let run = |action: String, value: Value| cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| this.send(action.clone(), value.clone(), cx));
         match node["type"].as_str().unwrap_or_default() {
-            "text" => div().px(px(8.)).py(px(2.)).when(node["muted"] == true, |d| d.text_color(theme.muted)).child(text("text")).into_any_element(),
+            "text" => div().px(px(8.)).py(px(2.)).when(node["muted"] == true, |d| d.text_color(theme.muted)).when_some(tone, |d, c| d.text_color(c).font_weight(FontWeight::MEDIUM)).child(text("text")).into_any_element(),
             "heading" => div().px(px(8.)).pt(px(8.)).pb(px(2.)).font_weight(FontWeight::SEMIBOLD).truncate().child(text("text")).into_any_element(),
             "markdown" => div().px(px(8.)).py(px(4.)).child(crate::markdown::render(&text("text"), cx)).into_any_element(),
+            // With a language it is coloured like a file of that language.
+            "code" if !text("language").is_empty() => {
+                let packs = self.plugins.read(cx).project.upgrade().map(|p| p.read(cx).packs.clone());
+                let fenced = format!("`````{}\n{}\n`````", text("language"), text("text").trim_end_matches('\n'));
+                div().px(px(8.)).py(px(4.)).child(crate::markdown::render_with(&fenced, packs.as_deref(), cx)).into_any_element()
+            }
             "code" => div().mx(px(8.)).my(px(4.)).p(px(9.)).rounded(px(7.)).bg(theme.hover).font_family(CODE_FONT).text_size(px(12.)).children(text("text").lines().map(|l| div().min_h(px(17.)).child(l.replace('\t', "    "))).collect::<Vec<_>>()).into_any_element(),
             "button" => {
                 let base = div().p(px(4.)).flex();
@@ -283,11 +391,22 @@ impl PluginPanel {
             "row" => {
                 let glyph = text("icon");
                 let detail = text("detail");
+                let tools: Vec<AnyElement> = node["tools"].as_array().into_iter().flatten().enumerate().map(|(i, tool)| {
+                    let word = |key: &str| tool[key].as_str().unwrap_or_default().to_string();
+                    let (act, value) = (word("action"), value.clone());
+                    icon_button(SharedString::from(format!("{id}-{i}")), &word("icon"), word("hint"), cx).size(px(21.)).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.send(act.clone(), value.clone(), cx)
+                    })).into_any_element()
+                }).collect();
+                let group = SharedString::from(format!("{id}-row"));
                 let base = list_row(name, false, cx)
+                    .group(group.clone())
                     .pl(px(8. + node["indent"].as_f64().unwrap_or(0.) as f32 * 16.))
-                    .when(!glyph.is_empty(), |d| d.child(small_icon(&glyph, if glyph == "problems" { theme.error } else { theme.muted })))
+                    .when(!glyph.is_empty(), |d| d.child(small_icon(&glyph, tone.unwrap_or(if glyph == "problems" { theme.error } else { theme.muted }))))
                     .child(div().flex_1().min_w(px(0.)).truncate().child(text("text")))
-                    .when(!detail.is_empty(), |d| d.child(div().flex_none().text_size(px(12.)).text_color(theme.faint).child(detail)));
+                    .when(!detail.is_empty(), |d| d.child(div().flex_shrink(1.).min_w(px(0.)).truncate().text_size(px(12.)).text_color(theme.faint).child(detail)))
+                    .when(!tools.is_empty(), |d| d.relative().child(div().absolute().right(px(3.)).top_0().bottom_0().pl(px(6.)).rounded(px(6.)).bg(theme.island).flex().items_center().gap(px(1.)).invisible().group_hover(group, |s| s.visible()).children(tools)));
                 match action { Some(a) => base.on_click(run(a, value)).into_any_element(), None => base.into_any_element() }
             }
             "progress" => {

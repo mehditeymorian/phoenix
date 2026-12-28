@@ -1,0 +1,24 @@
+id = "docker"
+name = "Docker"
+description = "Containers, images and Compose: start, stop, logs, a shell inside, build and clean up. Uses your own docker command, so it fits your version."
+offer = "See containers and logs, and run Compose and builds from here."
+like = "Docker"
+command = ["phoenix", "plugin", "docker"]
+files = ["Dockerfile", "Dockerfile.*", "*.dockerfile", "Containerfile", "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"]
+
+[[commands]]
+id = "up"
+title = "Compose Up"
+
+[[commands]]
+id = "down"
+title = "Compose Down"
+
+[[commands]]
+id = "build"
+title = "Build Docker Image"
+
+[[panels]]
+id = "docker"
+title = "Docker"
+icon = "package"

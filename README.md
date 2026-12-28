@@ -39,7 +39,7 @@ The disk image under [Releases](https://github.com/mehditeymorian/phoenix/releas
 - **Databases**: PostgreSQL, MySQL and SQLite. Edit rows and see the SQL before it runs, consoles with completion that writes whole joins, and a searchable history.
 - **Windows**: split editors any way, put tool windows in six places, save layouts, and open a second complete window.
 - **Documents**: Markdown, CSV, SVG and pictures drawn natively, beside their source.
-- **Plugins**: commands, windows, problems, snippets and themes, [written in any language](docs/plugins.md).
+- **Plugins**: ten come with Phoenix, all free: HTTP client, Vim keys, Docker, environment files, Git line notes, rainbow brackets, JSON tools, text tools, ignore files, log colours. They are off until you add them. More can be [written in any language](docs/plugins.md).
 - **Themes**: change every colour as you watch, or import a theme from VS Code or JetBrains.
 - **Agents**: any program that speaks the [Agent Client Protocol](https://agentclientprotocol.com), such as Claude, Codex, Gemini CLI, Copilot or OpenCode.
 - **Quick look**: `phoenix file.go:42` opens a file at once, with no project and no index.

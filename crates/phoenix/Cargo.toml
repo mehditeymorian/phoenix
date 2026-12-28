@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 phoenix-core = { path = "../phoenix-core" }
 phoenix-db = { path = "../phoenix-db" }
+phoenix-plugins = { path = "../phoenix-plugins" }
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true

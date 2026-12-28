@@ -52,7 +52,7 @@ impl Workspace {
                 Some((name, line)) if line.chars().all(|c| c.is_ascii_digit()) => (name.to_string(), line.parse::<u32>().ok()),
                 _ => (query, None),
             };
-            let weak = weak.clone();
+            let (weak, home) = (weak.clone(), weak.clone());
             let open = move |path: PathBuf, at: Option<Position>| {
                 let weak = weak.clone();
                 move |window: &mut Window, cx: &mut App| {
@@ -79,6 +79,15 @@ impl Workspace {
                     let right = crate::dialogs::shortcut(&action, cx).unwrap_or_default();
                     let run = item(glyph("package"), command.title, plugin, move |window, cx| window.dispatch_action(Box::new(action.clone()), cx));
                     found.push((score, Item { positions, right, ..run }));
+                }
+                for (key, panel) in plugins.read(cx).panels() {
+                    let title = format!("{} Window", panel.title);
+                    let Some((score, positions)) = phoenix_core::fuzzy::matches(&query, &title) else { continue };
+                    let (weak, tool) = (home.clone(), Tool::Plugin(crate::plugins::panel_id(&key)));
+                    let run = item(glyph("package"), title, "Plugins", move |_, cx| {
+                        let _ = weak.update(cx, |w, cx| w.show_tool(tool, cx));
+                    });
+                    found.push((score, Item { positions, ..run }));
                 }
                 found.sort_by_key(|f| std::cmp::Reverse(f.0));
                 found.truncate(if tab == 0 { 4 } else { 200 });

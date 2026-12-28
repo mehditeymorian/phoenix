@@ -1,5 +1,28 @@
 # Plugins
 
+## The ten that come with Phoenix
+
+They are off until you add them under Settings > Plugins, and they are offered when you open a file they are for. Nothing is downloaded. Each is Phoenix's own work, made for the same need as a well-known JetBrains plugin.
+
+| Plugin | Does the work of | What it costs there |
+|---|---|---|
+| HTTP Client | HTTP Client | needs a paid IDE |
+| Vim Keys | IdeaVim | free |
+| Docker | Docker | free |
+| Environment Files | .env files | free |
+| Git Line Notes | GitToolBox | partly paid |
+| Rainbow Brackets | Rainbow Brackets | partly paid |
+| JSON Tools | Advanced JSON Studio | partly paid |
+| Text Tools | String Manipulation | free |
+| Ignore Files | .ignore | free |
+| Log Colours | ANSI Highlighter Premium | paid |
+
+Most are programs like yours: `phoenix plugin http` speaks the protocol below. Their source is in [`crates/phoenix-plugins`](../crates/phoenix-plugins), a good start for a plugin in Rust. Vim Keys, Rainbow Brackets, Log Colours and Git Line Notes only switch on abilities of the editor, because they act on every key or every drawn line.
+
+Vim Keys reads mappings from `vimrc` in the settings folder, else `~/.ideavimrc`, else `~/.vimrc`. `:action Find Usages<CR>` runs any command by the name Find Action shows. Not there yet: block selection (Ctrl+V) and `:g` with anything but `d` and `s`.
+
+## Writing one
+
 A plugin is a folder with a `plugin.toml`. Settings > Plugins > **New plugin** writes a small working one.
 
 - It can bring **files** alone: themes in `themes/`, languages in `packs/`, snippets in `plugin.toml`. Nothing runs.
@@ -16,7 +39,10 @@ version = "1.0.0"
 description = "Sort and tidy lines."
 api = 1                      # the protocol version it was written for
 command = ["python3", "main.py"]
-events = ["saved"]
+events = ["opened", "changed", "saved"]
+files = ["*.http"]           # its own files: opening one starts it
+completes = true             # asked for completion in its own files,
+completes_after = ["env"]    # and in others after one of these
 
 [[commands]]                 # listed in Search Everywhere
 id = "sort"
@@ -71,11 +97,17 @@ Phoenix sends these, without expecting an answer:
 | Message | Contents |
 |---|---|
 | `start` | `api`, `root` (the project, or null), `folder` (the plugin) |
-| `command` | `id`, `context`: `path`, `language`, `line`, `column`, `selection` |
-| `panel/open` | `id`. Answer with `panel/show` |
+| `command` | `id`, `context`: `path`, `language`, `line`, `column`, `selection`, and for every caret `selections` and `words` |
+| `panel/open`, `panel/close` | `id`. Answer the first with `panel/show` |
 | `panel/action` | `panel`, `action`, `value` |
 | `event` | `name`, `path` |
 | `stop` | |
+
+It asks this with an `id`, and waits 1.5 seconds for a `result`:
+
+| Request | Contents | Result |
+|---|---|---|
+| `complete` | `path`, `line`, `before`: the start of the line | a list of `label`, `detail` |
 
 You can send these without an `id`:
 
@@ -85,6 +117,8 @@ You can send these without an `id`:
 | `status` | `text` for the status bar, empty to clear |
 | `problems` | `path`, `items`: `line`, `message`, `severity` (`error`, `warning`, `info`) |
 | `panel/show` | `id`, `tree` |
+| `panel/reveal` | `id` |
+| `decorate` | `path`, `items`: a `line` with `from`, `to`, `style`, or with `note`, or with `run`, `title`. Styles are the names theme files use |
 
 And ask these with an `id`, to get a `result` or an `error`:
 
@@ -93,7 +127,11 @@ And ask these with an `id`, to get a `result` or an `error`:
 | `editor/text` | `path`, or null for the open file | the text, unsaved changes included |
 | `editor/edit` | `path`, `edits`: `start`, `end` (characters), `text` | true. One undo step |
 | `editor/replace_selection` | `text` | true |
+| `editor/replace_selections` | `texts`, one for each caret; `words`: the word where nothing is selected | true |
+| `editor/insert` | `texts`, one for each caret | true |
+| `editor/scratch` | `extension`, `text` | true. Opens a new scratch file |
 | `editor/open` | `path`, `line` | true |
+| `clipboard/read`, `clipboard/write` | `text` | the text, or true |
 | `ask/pick` | `title`, `items`: `label`, `detail` | the index, or null |
 | `ask/input` | `title`, `value` | the text, or null |
 | `ask/confirm` | `title`, `text`, `button` | true or false |

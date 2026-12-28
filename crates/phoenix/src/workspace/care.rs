@@ -14,6 +14,7 @@ use std::sync::{Arc, OnceLock};
 enum Need {
     Language(Arc<pack::Manifest>, PathBuf),
     Program(pack::Tool, String),
+    Plugin(PathBuf, phoenix_core::plugin::Manifest),
 }
 
 impl Workspace {
@@ -42,6 +43,10 @@ impl Workspace {
     fn need(&self, path: &Path, cx: &App) -> Option<Need> {
         let project = self.project.read(cx);
         let quiet = &Settings::of(cx).quiet;
+        // Asked on every frame, so the list is read from the settings folder only when plugins change.
+        if let Some((path, m)) = self.plugins.read(cx).offered.iter().find(|(_, m)| m.is_for(path) && !quiet.contains(&format!("plugin {}", m.id))) {
+            return Some(Need::Plugin(path.clone(), m.clone()));
+        }
         let Some(manifest) = project.packs.for_path(path) else {
             // Asked on every frame, and it cannot change while the app runs.
             static SHIPPED: OnceLock<Vec<(Arc<pack::Manifest>, PathBuf)>> = OnceLock::new();
@@ -61,6 +66,11 @@ impl Workspace {
         let (text, label, key) = match &need {
             Need::Language(m, _) => (format!("Phoenix can colour, index and navigate {} files.", m.name), format!("Add {}", m.name), format!("language {}", m.id)),
             Need::Program(p, name) => (format!("Completion and problems in {name} come from {}, which is not installed.", p.command), "Install…".into(), format!("program {}", p.command)),
+            Need::Plugin(..) => Default::default(),
+        };
+        let (text, label, key) = match &need {
+            Need::Plugin(_, m) => (m.offer.clone(), format!("Add {}", m.name), format!("plugin {}", m.id)),
+            _ => (text, label, key),
         };
         let need = Rc::new(need);
         Some(
@@ -79,11 +89,79 @@ impl Workspace {
                     Settings::change(cx, |s| s.quiet.push(key));
                     cx.notify();
                 })))
-                .child(button("need", label, true, cx).h(px(24.)).on_click(cx.listener(move |this, _, window, cx| match &*need {
+                .child(button("need", label, true, cx).h(px(24.)).on_click(cx.listener(move |this, _, window, cx| {
+                    // The bar goes away with its button, and typing goes on in the file.
+                    if let Some(focus) = this.active_tab().map(|t| t.focus(cx)) {
+                        window.focus(&focus, cx);
+                    }
+                    match &*need {
                     Need::Program(program, _) => this.install_tool(program.clone(), None, window, cx),
+                    Need::Plugin(path, _) => this.add_plugin(path.clone(), cx),
                     Need::Language(manifest, dir) => this.add_language(manifest.name.clone(), dir.clone(), cx),
+                    }
                 }))),
         )
+    }
+
+    pub fn add_plugin(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        match phoenix_core::plugin::add(&path) {
+            Ok(m) => {
+                self.plugins.update(cx, |p, cx| p.reload(cx));
+                self.show_toast(format!("{} is on. Settings > Plugins has it.", m.name), false, cx);
+            }
+            Err(error) => self.show_toast(format!("{error:#}"), true, cx),
+        }
+    }
+
+    // ---------------------------------------------------------------- git, quietly
+
+    /// Says after the line at the caret who changed it. Asked once the caret rests, one line at a time, so large
+    /// files and long histories cost nothing while typing.
+    pub(super) fn whisper(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        if !crate::plugins::has("line-blame", cx) {
+            return;
+        }
+        let e = editor.read(cx);
+        let line = e.position(cx).line;
+        if e.whisper.as_ref().is_some_and(|w| w.0 == line) {
+            return;
+        }
+        let (Some(repo), Some(path)) = (self.project.read(cx).repo.clone(), e.buffer.read(cx).path.clone()) else { return };
+        if e.buffer.read(cx).len() > 2 << 20 || e.buffer.read(cx).line(line as usize).trim().is_empty() {
+            return;
+        }
+        let editor = editor.clone();
+        self.whispering = cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let (text, version) = editor.read_with(cx, |e, cx| { let b = e.buffer.read(cx); (b.text().to_string(), b.version) });
+            let work = cx.background_executor().spawn(async move { repo.blame_one(&path, &text, line) });
+            let Ok(found) = work.await else { return };
+            editor.update(cx, |e, cx| {
+                if e.buffer.read(cx).version == version && e.position(cx).line == line {
+                    e.whisper = Some((line, match found { Some(b) => format!("{}, {} · {}", b.author, b.when, b.subject.chars().take(90).collect::<String>()), None => String::new() }));
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    /// Asks the server for news every quarter of an hour, so that what waits there is seen. Changes no file.
+    pub(super) fn fetch_sometimes(&mut self, cx: &mut Context<Self>) {
+        self.fetching = Task::ready(());
+        if !crate::plugins::has("auto-fetch", cx) {
+            return;
+        }
+        self.fetching = cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(Some(repo)) = this.read_with(cx, |w, cx| w.project.read(cx).repo.clone()) else { return };
+                let result = cx.background_executor().spawn(async move { repo.fetch_quietly() }).await;
+                match result {
+                    Ok(()) => { let _ = this.update(cx, |w, cx| w.project.update(cx, |p, cx| p.refresh_git(cx))); }
+                    Err(error) => log::info!("fetching: {error:#}"),
+                }
+                cx.background_executor().timer(Duration::from_secs(900)).await;
+            }
+        });
     }
 
     pub fn add_language(&mut self, name: String, dir: PathBuf, cx: &mut Context<Self>) {
@@ -108,8 +186,13 @@ impl Workspace {
     pub(super) fn file_state(&self, index: usize, editor: &Entity<Editor>, cx: &mut Context<Self>) -> Option<Div> {
         let theme = Theme::of(cx).clone();
         let buffer = editor.read(cx).buffer.clone();
-        let program = buffer.read(cx).manifest.as_ref()?.server.as_ref()?.command.clone();
         let (errors, warnings, notes) = buffer.read(cx).problem_counts();
+        // Files without a language server can still have problems, found by plugins.
+        let program = match buffer.read(cx).manifest.as_ref().and_then(|m| m.server.as_ref()) {
+            Some(server) => server.command.clone(),
+            None if errors + warnings + notes > 0 => String::new(),
+            None => return None,
+        };
         let project = self.project.read(cx);
         project.root.as_ref()?;
         let status = project.server_status.iter().find(|(name, _)| **name == program).map(|s| s.1.clone());

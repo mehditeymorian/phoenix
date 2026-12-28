@@ -879,8 +879,8 @@ impl SettingsView {
                     if path.join("themes").is_dir() { adds.push("themes".into()) }
                     if path.join("packs").is_dir() { adds.push("languages".into()) }
                     // Said plainly, because it is a program with the user's own rights.
-                    if !m.command.is_empty() { adds.push(format!("runs {}", m.command.join(" "))) }
-                    (format!("{}  {}", m.name, m.version), m.description.clone(), adds.join(", "), m.id.clone())
+                    if !m.command.is_empty() && plugin::inside(&path).is_none() { adds.push(format!("runs {}", m.command.join(" "))) }
+                    (format!("{}  {}", m.name, m.version).trim_end().to_string(), m.description.clone(), adds.join(", "), m.id.clone())
                 }
                 Err(error) => (path.file_name().unwrap_or_default().to_string_lossy().to_string(), format!("{error:#}"), String::new(), String::new()),
             };
@@ -913,16 +913,39 @@ impl SettingsView {
                         cx.notify();
                     })))
                 })
-                .child(icon_button(("plugin-open", i), "file", "Open plugin.toml", cx).on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::Edit(open.clone())))))
+                .when(plugin::inside(&entry.path).is_none(), |d| d.child(icon_button(("plugin-open", i), "file", "Open plugin.toml", cx).on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::Edit(open.clone()))))))
                 .child(icon_button(("plugin-drop", i), "close", "Remove", cx).on_click(cx.listener(move |this, _, _, cx| {
                     let path = drop.clone();
                     this.change_plugins(move || plugin::remove(&path).map(|_| "Removed".to_string()), cx)
                 })))
         });
         let rows: Vec<_> = rows.collect();
-        let nothing = rows.is_empty();
+        let offered: Vec<_> = plugin::offered().into_iter().enumerate().map(|(i, (path, m))| {
+            let origin = if m.paid.is_empty() { format!("Like {}", m.like) } else { format!("Like {}, {} in JetBrains IDEs", m.like, m.paid) };
+            div()
+                .py(px(9.))
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(div().text_size(px(13.)).child(m.name))
+                        .child(div().text_size(px(12.)).text_color(theme.muted).child(m.description))
+                        .child(div().text_size(px(12.)).text_color(theme.faint).child(origin)),
+                )
+                .child(button(("offer", i), "Add", false, cx).on_click(cx.listener(move |this, _, _, cx| {
+                    let path = path.clone();
+                    this.change_plugins(move || plugin::add(&path).map(|m| format!("{} is on", m.name)), cx)
+                })))
+        }).collect();
+        let title = |text: &str| div().pt(px(14.)).pb(px(3.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted).child(text.to_string());
+        let headed = !rows.is_empty();
         div()
-            .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(theme.muted).child("A plugin's program runs with your own rights, like anything you start from a terminal. Add only what you trust."))
+            .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(theme.muted).child("Plugins from elsewhere run with your own rights, like anything you start from a terminal. Add only what you trust."))
             .child(
                 div()
                     .py(px(10.))
@@ -957,8 +980,9 @@ impl SettingsView {
             )
             .children(self.address.clone().map(|field| div().mb(px(10.)).h(px(30.)).px(px(9.)).flex().items_center().rounded(px(7.)).border_1().border_color(theme.accent).bg(theme.editor).child(field)))
             .children(self.note.clone().filter(|n| !n.is_empty()).map(|n| div().pb(px(8.)).text_size(px(12.5)).text_color(theme.accent).children(n.lines().map(|l| div().child(l.to_string())).collect::<Vec<_>>())))
+            .when(headed, |d| d.child(title("Added")))
             .children(rows)
-            .when(nothing, |d| d.child(div().py(px(24.)).text_size(px(13.)).text_color(theme.muted).child("No plugins yet. New plugin writes a small working one to start from.")))
+            .when(!offered.is_empty(), |d| d.child(title("Come with Phoenix, free")).children(offered))
     }
 
     fn ask_address(&mut self, hint: &str, act: impl Fn(&mut Self, String, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) {

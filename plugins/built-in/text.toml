@@ -1,0 +1,27 @@
+id = "text"
+name = "Text Tools"
+description = "Switch between camelCase, snake_case and others; encode, decode and hash; sort, align and number lines; insert UUIDs, times and passwords. Works at every caret."
+like = "String Manipulation"
+command = ["phoenix", "plugin", "text"]
+
+[[commands]]
+id = "cycle"
+title = "Switch Case Style"
+keys = "alt-shift-u"
+
+[[commands]]
+id = "case"
+title = "Change Case Style"
+
+[[commands]]
+id = "change"
+title = "Change Text"
+keys = "alt-shift-m"
+
+[[commands]]
+id = "series"
+title = "Insert Rising Numbers"
+
+[[commands]]
+id = "insert"
+title = "Insert UUID, Time or Password"

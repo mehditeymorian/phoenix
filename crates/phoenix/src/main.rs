@@ -26,6 +26,7 @@ mod theme;
 mod tree;
 mod ui;
 mod updates;
+mod vim;
 mod workspace;
 
 use gpui::*;
@@ -54,6 +55,8 @@ fn main() {
         Some("mcp") => return finish(phoenix_core::mcp::run_stdio(args.get(1).map_or(".", String::as_str).as_ref())),
         Some("packs") => return finish(packs(&args[1..])),
         Some("update") => return finish(update(args.get(1).map_or("", String::as_str))),
+        // A plugin that comes with Phoenix, in a process of its own.
+        Some("plugin") => return finish(phoenix_plugins::run(args.get(1).map_or("", String::as_str))),
         Some("--help" | "-h" | "help") => return println!("{HELP}"),
         Some("--version" | "-V") => return println!("phoenix {}", env!("CARGO_PKG_VERSION")),
         _ => {}

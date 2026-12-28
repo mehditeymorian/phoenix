@@ -283,6 +283,33 @@ impl Repo {
     }
 }
 
+impl Repo {
+    /// Who last changed one line (from 0) of a text that may not be saved. None when it is not committed.
+    pub fn blame_one(&self, path: &Path, text: &str, line: u32) -> Result<Option<BlameLine>> {
+        use std::io::Write;
+        let relative = self.relative(path).context("outside the repository")?;
+        let range = format!("{0},{0}", line + 1);
+        let mut child = self.command().args(["blame", "--porcelain", "-L", &range, "--contents", "-", "--", &relative]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn()?;
+        let mut input = child.stdin.take().context("stdin")?;
+        let text = text.to_string();
+        let feeder = std::thread::spawn(move || { let _ = input.write_all(text.as_bytes()); });
+        let output = child.wait_with_output()?;
+        let _ = feeder.join();
+        let output = String::from_utf8_lossy(&output.stdout);
+        let field = |name: &str| output.lines().find_map(|l| l.strip_prefix(name)).unwrap_or_default().trim().to_string();
+        let hash = output.split(' ').next().unwrap_or_default().to_string();
+        if hash.len() != 40 || hash.bytes().all(|b| b == b'0') {
+            return Ok(None);
+        }
+        Ok(Some(BlameLine { hash, author: field("author "), when: ago(field("author-time ").parse().unwrap_or(0)), subject: field("summary ") }))
+    }
+
+    /// Quietly, and never waiting for a password or a passphrase.
+    pub fn fetch_quietly(&self) -> Result<()> {
+        Self::finish(self.command().args(["fetch", "--quiet", "--no-auto-gc"]).env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10").env("GCM_INTERACTIVE", "never")).map(|_| ())
+    }
+}
+
 pub fn ago(seconds: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let days = now.saturating_sub(seconds) / 86400;

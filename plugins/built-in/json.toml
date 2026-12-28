@@ -1,0 +1,39 @@
+id = "json"
+name = "JSON Tools"
+description = "Format without losing comments or digits, query with JSONPath, copy the path at the caret, convert to and from YAML and CSV, and write Go, TypeScript, Rust or Python types."
+like = "Advanced JSON Studio"
+paid = "partly paid"
+command = ["phoenix", "plugin", "json"]
+
+[[commands]]
+id = "format"
+title = "Format JSON"
+
+[[commands]]
+id = "minify"
+title = "Minify JSON"
+
+[[commands]]
+id = "sort"
+title = "Sort JSON Keys"
+
+[[commands]]
+id = "path"
+title = "Copy JSON Path"
+
+[[commands]]
+id = "query"
+title = "Query JSON"
+
+[[commands]]
+id = "types"
+title = "Types from JSON"
+
+[[commands]]
+id = "convert"
+title = "Convert JSON, YAML or CSV"
+
+[[panels]]
+id = "query"
+title = "JSON Query"
+icon = "filter"

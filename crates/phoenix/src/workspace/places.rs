@@ -195,11 +195,15 @@ impl Workspace {
     }
 
     fn new_scratch(&mut self, extension: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // What is selected is usually what one wants to try.
+        let text = self.active_editor().map(|e| e.read(cx).selected_text(cx)).unwrap_or_default();
+        self.scratch_with(extension, text, window, cx);
+    }
+
+    pub fn scratch_with(&mut self, extension: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let dir = scratch_dir();
         let _ = std::fs::create_dir_all(&dir);
         let free = (1..).map(|n| dir.join(format!("scratch-{n}.{extension}"))).find(|p| !p.exists()).unwrap();
-        // What is selected is usually what one wants to try.
-        let text = self.active_editor().map(|e| e.read(cx).selected_text(cx)).unwrap_or_default();
         match std::fs::write(&free, text) {
             Ok(()) => self.open_path(&free, None, false, window, cx),
             Err(error) => self.show_toast(format!("{error}"), true, cx),

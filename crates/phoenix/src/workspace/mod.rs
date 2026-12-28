@@ -170,6 +170,8 @@ pub struct Workspace {
     toast: Option<(String, bool)>,
     toast_timer: Task<()>,
     autosave: Task<()>,
+    whispering: Task<()>,
+    fetching: Task<()>,
     /// What a quiet request to the agent is doing, while it runs.
     assisting: Option<String>,
     assist: Task<()>,
@@ -224,6 +226,23 @@ impl Workspace {
         cx.subscribe_in(&project, window, Self::on_project_event).detach();
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
         // Any key between two taps of Shift means it was held for that key, as in Shift+Down.
+        let own = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = own.update(cx, |this, cx| this.begin_features(cx));
+        });
+        // Vim gets keys before shortcuts do, and only while a file has the keyboard.
+        let (this, own) = (cx.entity().downgrade(), window.window_handle().window_id());
+        cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle().window_id() != own || !crate::vim::is_on(cx) {
+                return;
+            }
+            let Some(editor) = this.upgrade().and_then(|w| { let w = w.read(cx); w.overlay.is_none().then(|| w.active_editor()).flatten() }) else { return };
+            let focus = editor.read(cx).focus.clone();
+            if focus.is_focused(window) && editor.update(cx, |e, cx| e.vim_key(&event.keystroke, window, cx)) {
+                cx.stop_propagation();
+            }
+        })
+        .detach();
         cx.observe_keystrokes(|this, _, _, _| (this.shift_down, this.shift_tap) = (None, None)).detach();
         // When the focused field goes away with its panel, shortcuts would have nowhere to go.
         cx.on_focus_lost(window, |this, window, cx| {
@@ -296,6 +315,8 @@ impl Workspace {
             toast: None,
             toast_timer: Task::ready(()),
             autosave: Task::ready(()),
+            whispering: Task::ready(()),
+            fetching: Task::ready(()),
             assisting: None,
             assist: Task::ready(()),
             edits: Vec::new(),
@@ -463,6 +484,9 @@ impl Workspace {
         self.recent.retain(|p| *p != path);
         self.recent.insert(0, path.clone());
         self.recent.truncate(60);
+        // After the file is there, so that a plugin can read it and draw on it.
+        let (plugins, opened) = (self.plugins.clone(), path.clone());
+        cx.defer(move |cx| plugins.update(cx, |p, cx| p.tell("opened", &opened, true, cx)));
         let pane = &mut self.panes[self.pane];
         let known = pane.tabs.iter().position(|t| matches!(t, Tab::Editor { path: p, .. } if *p == path));
         if let Some(at) = known {
@@ -515,6 +539,10 @@ impl Workspace {
         match event {
             EditorEvent::Changed => {
                 self.save_soon(cx);
+                self.whisper(editor, cx);
+                if let Some(path) = path.clone() {
+                    self.plugins.update(cx, |p, cx| p.typed(path, cx));
+                }
                 if let Some(path) = path.filter(|_| editor.read(cx).buffer.read(cx).is_dirty()) {
                     let at = editor.read(cx).position(cx);
                     self.edits.retain(|(p, old)| *p != path || old.line.abs_diff(at.line) > 3);
@@ -531,7 +559,10 @@ impl Workspace {
                     }
                 }
             }
-            EditorEvent::Moved => self.focus_changed(cx),
+            EditorEvent::Moved => {
+                self.focus_changed(cx);
+                self.whisper(editor, cx);
+            }
             EditorEvent::ToggleBreakpoint(line) => {
                 if let Some(path) = path {
                     self.project.update(cx, |p, cx| p.toggle_breakpoint(&path, *line, cx));
@@ -542,6 +573,16 @@ impl Workspace {
                 if let Some(path) = path {
                     self.breakpoint_menu(path, *line, *at, window, cx);
                 }
+            }
+            EditorEvent::PluginRun(plugin, command, line) => {
+                let at = Position { line: *line, column: 0 };
+                editor.update(cx, |e, cx| e.go_to(at, cx));
+                self.plugin_command(&format!("{plugin}/{command}"), cx);
+            }
+            EditorEvent::Say(text) => self.show_toast(text.clone(), false, cx),
+            EditorEvent::Open(path) => {
+                let path = self.project.read(cx).root.clone().unwrap_or_default().join(path);
+                if path.is_file() { self.open_path(&path, None, false, window, cx) } else { self.show_toast(format!("{} does not exist", path.display()), true, cx) }
             }
             EditorEvent::RunMenu(line, at) => self.run_menu(editor, *line, *at, window, cx),
             EditorEvent::GoToDefinition => self.locate("textDocument/definition", window, cx),
@@ -762,6 +803,7 @@ impl Workspace {
 
     /// Writes the session a moment after things settle.
     pub fn save_session(&mut self, cx: &mut Context<Self>) {
+        self.close_plugin_panels(cx);
         if self.session.is_some() {
             self.session_timer = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(700)).await;

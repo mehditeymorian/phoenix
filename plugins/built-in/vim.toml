@@ -1,0 +1,5 @@
+id = "vim"
+name = "Vim Keys"
+description = "Normal, insert and visual modes, operators, text objects, registers, macros, marks, search and : commands. Reads the mappings in ~/.ideavimrc or ~/.vimrc."
+like = "IdeaVim"
+features = ["vim"]

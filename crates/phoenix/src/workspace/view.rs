@@ -781,6 +781,7 @@ impl Workspace {
             .children(indexing.map(|text| {
                 div().id("indexing").flex_none().max_w(px(460.)).truncate().cursor_pointer().child(text).on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.index_menu(event.position(), window, cx)))
             }))
+            .children(self.active_editor().and_then(|e| crate::vim::status(e.read(cx), e.entity_id(), cx)).map(|s| div().flex_none().font_family(CODE_FONT).text_color(theme.text).child(s)))
             .children(self.plugins.read(cx).status().into_iter().map(|s| div().flex_none().child(s)).collect::<Vec<_>>())
             .children(missing.map(|name| {
                 div().id("missing").flex_none().cursor_pointer().text_color(theme.warning).child(format!("{name} is not installed")).on_click(cx.listener(|this, _, window, cx| this.install_server(window, cx)))
@@ -1096,7 +1097,7 @@ impl Workspace {
             TerminalTool => |t, w, cx| t.toggle_tool(Tool::Terminal, w, cx);
             DatabaseTool => |t, w, cx| t.toggle_tool(Tool::Database, w, cx);
             PluginsPage => |t, w, cx| t.open_settings(Page::Plugins, w, cx);
-            crate::database::RunStatement => |t, w, cx| t.run_sql_file(w, cx);
+            crate::database::RunStatement => |t, w, cx| if !t.run_mark(cx) { t.run_sql_file(w, cx) };
             AgentTool => |t, w, cx| t.toggle_tool(Tool::Agent, w, cx);
             NewTerminal => |t, w, cx| t.new_terminal(None, w, cx);
             HideTools => |t, _w, cx| { t.tools.hide_all(); t.save_session(cx); cx.notify() };

@@ -171,6 +171,12 @@ impl Style {
         "variable", "builtin", "operator", "punctuation", "tag", "attribute", "label", "module", "heading", "link", "emphasis", "strong",
     ];
 
+    pub fn named(name: &str) -> Option<Style> {
+        use Style::*;
+        const ALL: [Style; 24] = [Keyword, String, Escape, Number, Constant, Comment, DocComment, Function, FunctionCall, Type, Field, Parameter, Variable, Builtin, Operator, Punctuation, Tag, Attribute, Label, Module, Heading, Link, Emphasis, Strong];
+        Self::NAMES.iter().position(|n| *n == name).map(|i| ALL[i])
+    }
+
     fn from_capture(name: &str) -> Option<Style> {
         use Style::*;
         Some(match name {

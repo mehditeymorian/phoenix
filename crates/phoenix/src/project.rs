@@ -691,6 +691,33 @@ impl Project {
     }
 
     /// Problems from a plugin replace the ones it reported for the file before.
+    pub fn plugin_marks(&mut self, plugin: &str, path: &str, marks: Vec<crate::plugins::Mark>, cx: &mut Context<Self>) {
+        let path = self.root.clone().unwrap_or_default().join(path);
+        if let Some(buffer) = self.buffer(&path) {
+            buffer.update(cx, |b, cx| {
+                b.marks.insert(plugin.to_string(), marks);
+                cx.notify();
+            });
+        }
+    }
+
+    /// After plugins came or went: what they drew goes, and files are looked at again.
+    pub fn plugins_changed(&mut self, names: &[String], cx: &mut Context<Self>) {
+        for buffer in self.buffers.values().filter_map(|b| b.upgrade()).collect::<Vec<_>>() {
+            buffer.update(cx, |b, cx| {
+                b.marks.clear();
+                b.look_again(cx);
+            });
+        }
+        let gone: Vec<PathBuf> = self.diagnostics.iter().filter(|(_, l)| l.iter().any(|d| names.contains(&d.source))).map(|(p, _)| p.clone()).collect();
+        for path in gone {
+            for name in names {
+                let shown = path.to_string_lossy().to_string();
+                self.plugin_problems(name, &shown, &[], cx);
+            }
+        }
+    }
+
     pub fn plugin_problems(&mut self, source: &str, path: &str, items: &[serde_json::Value], cx: &mut Context<Self>) {
         let path = self.root.clone().unwrap_or_default().join(path);
         let mut all = self.diagnostics.remove(&path).unwrap_or_default();

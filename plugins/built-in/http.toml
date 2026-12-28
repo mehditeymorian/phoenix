@@ -1,0 +1,39 @@
+id = "http"
+name = "HTTP Client"
+description = "Send requests from .http files, in the format IntelliJ and VS Code share. Environments, answers used in later requests, .env values, GraphQL, and curl in both directions."
+offer = "Send the requests in this file and read the answers here."
+like = "HTTP Client"
+paid = "needs a paid IDE"
+command = ["phoenix", "plugin", "http"]
+events = ["opened", "saved", "changed"]
+files = ["*.http", "*.rest"]
+completes = true
+
+[[commands]]
+id = "send"
+title = "Send Request"
+
+[[commands]]
+id = "all"
+title = "Send Every Request in This File"
+
+[[commands]]
+id = "environment"
+title = "Choose HTTP Environment"
+
+[[commands]]
+id = "curl"
+title = "Copy Request as curl"
+
+[[commands]]
+id = "paste"
+title = "Paste curl as Request"
+
+[[commands]]
+id = "new"
+title = "New HTTP Scratch"
+
+[[panels]]
+id = "answer"
+title = "HTTP"
+icon = "send"

@@ -32,6 +32,9 @@ pub struct Settings {
     /// Named arrangements of tool windows.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub layouts: std::collections::BTreeMap<String, crate::workspace::layout::Tools>,
+    /// Colours for brackets by depth, such as `#d08770`, when Rainbow Brackets is on. Empty for the theme's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rainbow: Vec<String>,
     /// Shortcuts of the user's own, by the name Find Action shows. An empty list takes the shortcut away.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keys: std::collections::BTreeMap<String, Vec<String>>,
@@ -68,6 +71,7 @@ impl Default for Settings {
             idle_minutes: 10,
             layouts: Default::default(),
             keys: Default::default(),
+            rainbow: Vec::new(),
             agent: String::new(),
             agents: Vec::new(),
         }

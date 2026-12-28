@@ -6,6 +6,12 @@ use crate::plugins::{PluginEvent, PluginPanel, Plugins, panel_id};
 use phoenix_core::run::Config;
 use serde_json::{Value, json};
 
+/// What each caret has selected, in the order of the carets, or the word it is in.
+fn chosen(e: &crate::editor::Editor, words: bool, cx: &App) -> Vec<std::ops::Range<usize>> {
+    let buffer = e.buffer.read(cx);
+    e.selections.iter().map(|s| if words && s.is_empty() { buffer.word_at(s.head) } else { s.range() }).collect()
+}
+
 impl Workspace {
     pub(super) fn on_plugin_event(&mut self, plugins: &Entity<Plugins>, event: &PluginEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let PluginEvent::Changed = event {
@@ -13,6 +19,13 @@ impl Workspace {
             let known: Vec<u32> = plugins.read(cx).panels().map(|p| panel_id(&p.0)).collect();
             self.plugin_panels.retain(|id, _| known.contains(id));
             self.tools.close_plugins(&known);
+            self.begin_features(cx);
+            let names: Vec<String> = phoenix_core::plugin::installed().into_iter().filter_map(|p| Some(p.1.ok()?.name)).collect();
+            self.project.update(cx, |p, cx| p.plugins_changed(&names, cx));
+            // Files that are open already are news to a plugin that was just added.
+            for path in self.panes.iter().flat_map(|p| &p.tabs).filter_map(|t| if let Tab::Editor { path, .. } = t { Some(path.clone()) } else { None }).collect::<Vec<_>>() {
+                self.plugins.update(cx, |p, cx| p.tell("opened", &path, true, cx));
+            }
             return cx.notify();
         }
         if self.project.read(cx).front != Some(cx.entity_id()) {
@@ -25,8 +38,17 @@ impl Workspace {
                 let reply = move |result: anyhow::Result<Value>, cx: &mut App| plugins.read(cx).respond(&plugin, id.clone(), result);
                 self.answer(method, params.clone(), Rc::new(reply), window, cx);
             }
+            PluginEvent::Reveal(key) => self.show_tool(Tool::Plugin(panel_id(key)), cx),
             PluginEvent::Changed => {}
         }
+    }
+
+    /// What the abilities plugins switch on need: at the start, and when plugins change.
+    pub(super) fn begin_features(&mut self, cx: &mut Context<Self>) {
+        if crate::plugins::has("vim", cx) {
+            crate::vim::load(cx);
+        }
+        self.fetch_sometimes(cx);
     }
 
     /// Paths from a plugin are relative to the project unless they are absolute.
@@ -56,6 +78,36 @@ impl Workspace {
                     let selections = placed.into_iter().map(|r| crate::buffer::Selection { anchor: r.start, head: r.end }).collect();
                     e.select(selections, crate::editor::Reveal::Fit, cx);
                 });
+                reply(Ok(json!(true)), cx);
+            }
+            // One text for each caret, last given first when there are fewer.
+            "editor/replace_selections" | "editor/insert" => {
+                let Some(editor) = self.active_editor() else { return reply(wrong("no file is open"), cx) };
+                let texts: Vec<String> = params["texts"].as_array().into_iter().flatten().map(|t| t.as_str().unwrap_or_default().to_string()).collect();
+                let words = params["words"] == true;
+                editor.update(cx, |e, cx| {
+                    let ranges = chosen(e, words, cx);
+                    let edits: Vec<_> = ranges.into_iter().zip(texts).collect();
+                    let insert = method == "editor/insert";
+                    let placed = e.replace(edits, false, cx);
+                    let selections: Vec<_> = placed.into_iter().map(|r| crate::buffer::Selection { anchor: if insert { r.end } else { r.start }, head: r.end }).collect();
+                    if !selections.is_empty() {
+                        e.select(selections, crate::editor::Reveal::Fit, cx);
+                    }
+                });
+                reply(Ok(json!(true)), cx);
+            }
+            "editor/scratch" => {
+                let extension: String = text("extension").unwrap_or_default().chars().filter(char::is_ascii_alphanumeric).collect();
+                self.scratch_with(if extension.is_empty() { "txt" } else { &extension }, text("text").unwrap_or_default(), window, cx);
+                reply(Ok(json!(true)), cx);
+            }
+            "clipboard/read" => {
+                let text = cx.read_clipboard(ClipboardKind::Standard).and_then(|c| c.text()).unwrap_or_default();
+                reply(Ok(json!(text)), cx);
+            }
+            "clipboard/write" => {
+                cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text("text").unwrap_or_default()));
                 reply(Ok(json!(true)), cx);
             }
             "editor/edit" => {
@@ -167,12 +219,34 @@ impl Workspace {
                     "line": at.line + 1,
                     "column": at.column + 1,
                     "selection": e.selected_text(cx),
+                    "selections": chosen(e, false, cx).into_iter().map(|r| buffer.text()[r].to_string()).collect::<Vec<_>>(),
+                    "words": chosen(e, true, cx).into_iter().map(|r| buffer.text()[r].to_string()).collect::<Vec<_>>(),
                 })
             }
             None => json!({ "path": null, "language": null, "line": 0, "column": 0, "selection": "" }),
         };
         let name = name.to_string();
         self.plugins.update(cx, |p, cx| p.command(&name, context, cx));
+    }
+
+    /// Runs what a plugin marked at the caret or above it. False when there is nothing.
+    pub fn run_mark(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = self.active_editor() else { return false };
+        let line = editor.read(cx).position(cx).line;
+        let marks = &editor.read(cx).buffer.read(cx).marks;
+        let runs = marks.iter().flat_map(|(plugin, all)| all.iter().filter_map(move |m| if let crate::plugins::Drawn::Run(command, _) = &m.what { Some((m.line, format!("{plugin}/{command}"))) } else { None }));
+        let found = runs.collect::<Vec<_>>();
+        let Some(name) = found.iter().filter(|r| r.0 <= line).max_by_key(|r| r.0).or(found.iter().min_by_key(|r| r.0)).map(|r| r.1.clone()) else { return false };
+        self.plugin_command(&name, cx);
+        true
+    }
+
+    /// Plugins whose window was closed may stop watching.
+    pub fn close_plugin_panels(&mut self, cx: &mut Context<Self>) {
+        let gone: Vec<String> = self.plugins.read(cx).shown.iter().filter(|key| !self.tools.is_open(Tool::Plugin(panel_id(key)))).cloned().collect();
+        if !gone.is_empty() {
+            self.plugins.update(cx, |p, _| gone.iter().for_each(|k| p.close_panel(k)));
+        }
     }
 
     pub fn show_plugin_panel(&mut self, id: u32, cx: &mut Context<Self>) {

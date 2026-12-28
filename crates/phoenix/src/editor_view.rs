@@ -8,6 +8,7 @@ use crate::ui::{icon, popup};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use phoenix_core::lsp::{Position, Severity};
+use phoenix_plugins::log;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -24,9 +25,14 @@ struct Shown {
 
 impl Shown {
     fn new(line: &str, hints: &[(usize, String)], tab: usize) -> Self {
+        Self::without(line, hints, tab, &[])
+    }
+
+    /// `hidden` are stretches that are there but not shown, such as colour codes.
+    fn without(line: &str, hints: &[(usize, String)], tab: usize, hidden: &[Range<usize>]) -> Self {
         // Very long lines (minified files) are cut; nobody reads past this.
         let line = &line[..phoenix_core::lsp::floor_boundary(line, 4000)];
-        if hints.is_empty() && !line.contains('\t') {
+        if hints.is_empty() && hidden.is_empty() && !line.contains('\t') {
             return Self { text: line.to_string(), map: Vec::new(), hints: Vec::new() };
         }
         let (mut text, mut map, mut ranges) = (String::with_capacity(line.len() + 16), Vec::new(), Vec::new());
@@ -39,6 +45,12 @@ impl Shown {
                 column += label.chars().count();
                 ranges.push(start..text.len());
                 map.push((i, text.len(), true));
+            }
+            if let Some(range) = hidden.iter().find(|r| r.contains(&i)) {
+                if i + c.len_utf8() >= range.end {
+                    map.push((range.end, text.len(), false));
+                }
+                continue;
             }
             match c {
                 '\0' if i == line.len() => {}
@@ -60,7 +72,9 @@ impl Shown {
     /// `after` places the offset behind a hint at the same spot instead of before it.
     fn shown(&self, byte: usize, after: bool) -> usize {
         let last = self.map.iter().rev().find(|(source, _, hint)| *source < byte || (*source == byte && (!hint || after)));
-        last.map_or(byte, |(source, shown, _)| shown + byte - source).min(self.text.len())
+        // Inside a hidden stretch there is only one place: where it was left out.
+        let next = self.map.iter().find(|(source, _, hint)| *source > byte && !hint).map_or(usize::MAX, |n| n.1);
+        last.map_or(byte, |(source, shown, _)| shown + byte - source).min(next).min(self.text.len())
     }
 
     fn source(&self, shown: usize, len: usize) -> usize {
@@ -71,10 +85,23 @@ impl Shown {
     }
 }
 
+/// Codes are looked for in every visible line, so not in files that are one endless line.
+fn text_size_ok(buffer: &Buffer) -> bool {
+    buffer.len() / buffer.line_count().max(1) < 4000
+}
+
+/// The user's colours for brackets, or six of the theme that are told apart easily.
+fn rainbow(own: &[String], theme: &Theme) -> Vec<Hsla> {
+    let own: Vec<Hsla> = own.iter().filter(|c| c.trim_start_matches('#').len() == 6).map(|c| crate::theme::hex(c)).collect();
+    if own.is_empty() { [3, 5, 4, 2, 6].iter().map(|i| theme.ansi[*i]).collect() } else { own }
+}
+
 struct Row {
     line: u32,
     shown: Shown,
     shaped: ShapedLine,
+    /// Colour codes gave parts of it a background.
+    backed: bool,
 }
 
 pub struct Layout {
@@ -236,6 +263,16 @@ impl Element for EditorElement {
             let mut next_span = 0;
             let show_hints = settings.inlay_hints;
             let password = false;
+            let logs = code && crate::plugins::has("log", cx) && text_size_ok(buffer);
+            let named_log = logs && buffer.path.as_ref().and_then(|p| p.file_name()).is_some_and(|n| log::is_log(&n.to_string_lossy()));
+            let mut carry = log::Look::default();
+            if logs && spans.is_empty() {
+                // A colour switched on above the window still holds in it.
+                for line in lines[0].saturating_sub(200)..lines[0] {
+                    let _ = log::line(&buffer.text()[buffer.line_range(line as usize)], &mut carry);
+                }
+            }
+            let depths: Vec<Hsla> = rainbow(&settings.rainbow, &theme);
             for line in lines {
                 let range = buffer.line_range(line as usize);
                 let source = &buffer.text()[range.clone()];
@@ -245,7 +282,8 @@ impl Element for EditorElement {
                     .filter(|(p, _)| show_hints && p.line == line)
                     .map(|(p, label)| (p.column as usize, format!("{} ", label.trim())))
                     .collect();
-                let shown = Shown::new(source, &hints, tab);
+                let codes = if logs && (source.contains('\x1b') || carry != log::Look::default()) { log::line(source, &mut carry) } else { Default::default() };
+                let shown = Shown::without(source, &hints, tab, &codes.hidden);
                 debug_assert!(!password);
                 let mut painter = Painter::new(&shown.text, theme.text);
                 while next_span < spans.len() && spans[next_span].0.end <= range.start {
@@ -254,6 +292,31 @@ impl Element for EditorElement {
                 for (span, style) in spans[next_span..].iter().take_while(|(s, _)| s.start < range.end) {
                     let (from, to) = (span.start.max(range.start) - range.start, span.end.min(range.end) - range.start);
                     painter.color(shown.shown(from, true)..shown.shown(to, false), theme.code(*style));
+                }
+                for mark in buffer.marks.values().flatten().filter(|m| m.line == line) {
+                    if let crate::plugins::Drawn::Color(r, style) = &mark.what {
+                        painter.color(shown.shown(r.start.min(source.len()), true)..shown.shown(r.end.min(source.len()), false), theme.code(*style));
+                    }
+                }
+                let from = buffer.brackets.partition_point(|b| b.0 < range.start);
+                for (at, depth) in buffer.brackets[from..].iter().take_while(|b| b.0 < range.end) {
+                    if source.as_bytes().get(at - range.start).is_some_and(|b| b"()[]{}".contains(b)) {
+                        let place = shown.shown(at - range.start, true);
+                        painter.color(place..place + 1, depth.map_or(theme.error, |d| depths[d as usize % depths.len()]));
+                    }
+                }
+                for (r, look) in &codes.looks {
+                    let r = shown.shown(r.start, true)..shown.shown(r.end, false);
+                    let color = |c: log::Color| match c { log::Color::Named(n) => theme.ansi[n as usize % 16], log::Color::Exact(r, g, b) => rgb((r as u32) << 16 | (g as u32) << 8 | b as u32).into() };
+                    let front = look.front.map_or(theme.text, color);
+                    painter.color(r.clone(), if look.faint { front.opacity(0.65) } else { front });
+                    if look.underline { painter.underline(r.clone(), front) }
+                    if let Some(back) = look.back { painter.backs.push((r, color(back))) }
+                }
+                if named_log && codes.looks.is_empty() {
+                    for (r, part) in log::parts(source) {
+                        painter.color(shown.shown(r.start, true)..shown.shown(r.end, false), match part { log::Part::Error => theme.error, log::Part::Warning => theme.warning, log::Part::Info => theme.added, log::Part::Quiet => theme.faint });
+                    }
                 }
                 for hint in &shown.hints {
                     painter.hint(hint.start..hint.end.saturating_sub(1).max(hint.start), theme.faint);
@@ -279,7 +342,7 @@ impl Element for EditorElement {
                 }
                 let runs = painter.runs(&base);
                 let shaped = window.text_system().shape_line(shown.text.clone().into(), font_size, &runs, None);
-                rows.push(Row { line, shown, shaped });
+                rows.push(Row { line, shown, shaped, backed: codes.looks.iter().any(|l| l.1.back.is_some()) });
             }
         }
         let text_left = bounds.left() + gutter_width;
@@ -335,6 +398,9 @@ impl Element for EditorElement {
             window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
                 for (i, row) in layout.rows.iter().enumerate() {
                     let origin = point(layout.text_left - px(layout.scroll.x), layout.row_top(layout.first_row + i));
+                    if row.backed {
+                        let _ = row.shaped.paint_background(origin, layout.line_height, TextAlign::Left, None, window, cx);
+                    }
                     let _ = row.shaped.paint(origin, layout.line_height, TextAlign::Left, None, window, cx);
                 }
                 self.paint_notes(&layout, window, cx);
@@ -354,14 +420,21 @@ impl EditorElement {
     /// Values and costs, a little after the end of their line.
     fn paint_notes(&self, layout: &Layout, window: &mut Window, cx: &mut App) {
         let editor = self.editor.read(cx);
-        if editor.notes.is_empty() {
+        let buffer = editor.buffer.read(cx);
+        let faint = Theme::of(cx).faint;
+        let quiet = editor.selections.len() == 1 && editor.selections[0].is_empty();
+        let marked: Vec<(u32, &String)> = buffer.marks.values().flatten().filter_map(|m| if let crate::plugins::Drawn::Note(t) = &m.what { Some((m.line, t)) } else { None }).collect();
+        let whisper = editor.whisper.as_ref().filter(|w| !w.1.is_empty() && quiet && editor.notes.is_empty());
+        if editor.notes.is_empty() && marked.is_empty() && whisper.is_none() {
             return;
         }
         let size = px(Settings::of(cx).font_size - 1.);
         let mut work = Vec::new();
         for (i, row) in layout.rows.iter().enumerate() {
             let mut x = layout.text_left - px(layout.scroll.x) + row.shaped.width + layout.char_width * 3.;
-            for (text, color) in editor.notes.get(&row.line).into_iter().flatten() {
+            let more = marked.iter().filter(|m| m.0 == row.line).map(|m| (m.1.clone(), faint)).chain(whisper.filter(|w| w.0 == row.line).map(|w| (w.1.clone(), faint)));
+            let more: Vec<(String, Hsla)> = more.collect();
+            for (text, color) in editor.notes.get(&row.line).into_iter().flatten().chain(&more) {
                 let run = TextRun { len: text.len(), font: Font { style: FontStyle::Italic, ..code_font() }, color: *color, background_color: None, underline: None, strikethrough: None };
                 let shaped = window.text_system().shape_line(text.clone().into(), size, &[run], None);
                 let width = shaped.width;
@@ -494,6 +567,14 @@ impl EditorElement {
             return;
         }
         let buffer = editor.buffer.read(cx);
+        if let Some(at) = crate::vim::block(editor, self.editor.entity_id(), cx).map(|at| at.min(buffer.len())).filter(|at| buffer.text().is_char_boundary(*at)) {
+            if let Some(from) = layout.point(at, editor, buffer) {
+                let next = buffer.text()[at..].chars().next().filter(|c| *c != '\n').and_then(|c| layout.point(at + c.len_utf8(), editor, buffer)).filter(|n| n.y == from.y);
+                let wide = next.map_or(layout.char_width, |n| n.x - from.x).max(layout.char_width * 0.6);
+                window.paint_quad(fill(Bounds::new(from, size(wide, layout.line_height)), theme.accent.opacity(0.45)));
+            }
+            return;
+        }
         for selection in &editor.selections {
             if let Some(at) = layout.point(selection.head, editor, buffer) {
                 let caret = Bounds::new(point(at.x - px(0.5), at.y + px(1.)), size(px(2.), layout.line_height - px(2.)));
@@ -554,6 +635,13 @@ impl EditorElement {
             let shaped = window.text_system().shape_line(text, size_px, &[run], None);
             let at = point(numbers_right - shaped.width, top);
             work.push((shaped, at));
+            let by_plugin = buffer.marks.values().flatten().any(|m| m.line == row.line && matches!(m.what, crate::plugins::Drawn::Run(..)));
+            if by_plugin {
+                let at = Bounds::new(point(numbers_right + px(6.), top + (layout.line_height - px(14.)) / 2.), size(px(14.), px(14.)));
+                let _ = window.paint_svg(at, "icons/play-fill.svg".into(), None, TransformationMatrix::unit(), theme.added, cx);
+            }
+            let editor = self.editor.read(cx);
+            let buffer = editor.buffer.read(cx);
             if let Some(runnable) = buffer.runnables.iter().find(|r| r.line == row.line) {
                 let at = Bounds::new(point(numbers_right + px(6.), top + (layout.line_height - px(14.)) / 2.), size(px(14.), px(14.)));
                 let _ = runnable;
@@ -683,6 +771,7 @@ impl EditorElement {
                         let line = buffer.line_of(offset) as u32;
                         let x = event.position.x;
                         let runnable = buffer.runnables.iter().any(|r| r.line == line);
+                        let plugin_run = buffer.marks.iter().find_map(|(plugin, all)| all.iter().find_map(|m| match &m.what { crate::plugins::Drawn::Run(command, _) if m.line == line => Some((plugin.clone(), command.clone())), _ => None }));
                         let changed = buffer.hunks.iter().any(|h| h.new.contains(&line) || (h.new.is_empty() && h.new.start == line));
                         if x > layout.text_left - px(8.) && changed {
                             cx.emit(EditorEvent::ShowChange);
@@ -690,6 +779,8 @@ impl EditorElement {
                             e.toggle_fold_at(line, cx);
                         } else if event.button == MouseButton::Right {
                             cx.emit(EditorEvent::BreakpointMenu(line, event.position));
+                        } else if x > layout.text_left - px(38.) && let Some((plugin, command)) = plugin_run {
+                            cx.emit(EditorEvent::PluginRun(plugin, command, line));
                         } else if x > layout.text_left - px(38.) && runnable {
                             cx.emit(EditorEvent::RunMenu(line, event.position));
                         } else if event.button == MouseButton::Left {

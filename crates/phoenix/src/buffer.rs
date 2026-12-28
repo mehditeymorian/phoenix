@@ -78,6 +78,10 @@ pub struct Buffer {
     pub symbols: Vec<Symbol>,
     pub runnables: Vec<Runnable>,
     pub folds: Vec<(u32, u32)>,
+    /// What plugins draw here, by plugin.
+    pub marks: std::collections::BTreeMap<String, Vec<crate::plugins::Mark>>,
+    /// Offsets of brackets and their depth, when a plugin wants them coloured.
+    pub brackets: Vec<(usize, Option<u8>)>,
     crlf: bool,
     /// Lines added or removed since last asked, as (after this line, how many).
     pub moves: Vec<(u32, i64)>,
@@ -121,6 +125,8 @@ impl Buffer {
             symbols: Vec::new(),
             runnables: Vec::new(),
             folds: Vec::new(),
+            marks: Default::default(),
+            brackets: Vec::new(),
             crlf,
             moves: Vec::new(),
             analysis: Task::ready(()),
@@ -305,6 +311,9 @@ impl Buffer {
             if let Some(tree) = &mut self.tree {
                 tree.edit(&syntax::input_edit(start, old_end, new_end, [from, to, point(&self.starts, new_end)]));
             }
+            for bracket in self.brackets.iter_mut().filter(|b| b.0 >= old_end) {
+                bracket.0 = bracket.0 + new_end - old_end;
+            }
             // Keep marks beside their lines until fresh ones arrive.
             if line_delta != 0 {
                 self.moves.push((from.0 as u32, line_delta));
@@ -312,6 +321,9 @@ impl Buffer {
                 for item in &mut self.diagnostics {
                     item.start.line = moved(item.start.line);
                     item.end.line = moved(item.end.line);
+                }
+                for mark in self.marks.values_mut().flatten() {
+                    mark.line = moved(mark.line);
                 }
                 for runnable in &mut self.runnables {
                     runnable.line = moved(runnable.line);
@@ -436,6 +448,7 @@ impl Buffer {
     /// Structure, run marks and change marks, computed off the main thread shortly after typing stops.
     fn analyse(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let (pack, head) = (self.pack.clone(), self.head.clone());
+        let wants_brackets = crate::plugins::has("rainbow", cx);
         if pack.is_none() && head.is_none() {
             return;
         }
@@ -454,9 +467,10 @@ impl Buffer {
                             let symbols = syntax::symbols(pack, tree, &text);
                             let runnables = syntax::runnables(pack, tree, &text);
                             let folds = syntax::folds(tree);
-                            (Some(tree.clone()), symbols, runnables, folds, hunks)
+                            let brackets = if wants_brackets { syntax::brackets(tree) } else { Vec::new() };
+                            (Some(tree.clone()), symbols, runnables, folds, hunks, brackets)
                         }
-                        _ => (None, Vec::new(), Vec::new(), Vec::new(), hunks),
+                        _ => (None, Vec::new(), Vec::new(), Vec::new(), hunks, Vec::new()),
                     }
                 })
                 .await;
@@ -465,7 +479,7 @@ impl Buffer {
                     return;
                 }
                 let tree;
-                (tree, b.symbols, b.runnables, b.folds, b.hunks) = result;
+                (tree, b.symbols, b.runnables, b.folds, b.hunks, b.brackets) = result;
                 if b.tree.is_none() {
                     b.tree = tree;
                 }
@@ -497,6 +511,11 @@ impl Buffer {
         self.manifest = packs.for_path(&path);
         self.tree = None;
         self.reparse(None);
+        self.analyse(Duration::ZERO, cx);
+        cx.notify();
+    }
+
+    pub fn look_again(&mut self, cx: &mut Context<Self>) {
         self.analyse(Duration::ZERO, cx);
         cx.notify();
     }
