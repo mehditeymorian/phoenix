@@ -255,7 +255,9 @@ impl Workspace {
         // Any other key means that Command is held for a shortcut, not for the numbers.
         cx.observe_keystrokes(|this, event, _, cx| {
             let key = &event.keystroke;
-            if !key.is_modifier_key() && !(key.key.len() == 1 && "0123456789!@#$%^&*()".contains(&key.key)) {
+            // Only while it is held: what was typed before does not count.
+            let held = if cfg!(target_os = "macos") { key.modifiers.platform } else { key.modifiers.control };
+            if held && !(key.key.len() == 1 && "0123456789!@#$%^&*()".contains(&key.key)) {
                 this.spoiled = true;
                 this.let_go(cx);
             }
@@ -982,6 +984,7 @@ impl Workspace {
         if self.overlay.take().is_some() {
             let focus = self.return_focus.take().or_else(|| self.active_tab().map(|t| t.focus(cx))).unwrap_or(self.focus.clone());
             window.focus(&focus, cx);
+            self.keep_keyboard(window, cx);
             cx.notify();
         }
     }
@@ -1112,7 +1115,8 @@ impl Workspace {
         let focus = match tool {
             Tool::Project => Some(self.tree.read(cx).focus.clone()),
             Tool::Commit => Some(self.commit.read(cx).message.read(cx).focus.clone()),
-            Tool::Agent => Some(self.agent.read(cx).input.read(cx).focus.clone()),
+            // Its field is there only once an agent is chosen.
+            Tool::Agent => self.agent.read(cx).chosen().is_some().then(|| self.agent.read(cx).input.read(cx).focus.clone()),
             Tool::Git => {
                 self.log.update(cx, |l, cx| l.show(None, cx));
                 None
@@ -1128,6 +1132,23 @@ impl Workspace {
         if let Some(focus) = focus {
             window.focus(&focus, cx);
         }
+        self.keep_keyboard(window, cx);
+    }
+
+    /// A field that is not on screen cannot pass keys on, and then no shortcut works. Looks once everything is drawn,
+    /// and gives the keyboard back to the code if that happened.
+    fn keep_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, |_, window, cx| {
+            cx.notify();
+            cx.on_next_frame(window, |this, window, cx| {
+                if this.shown && !this.focus.contains_focused(window, cx) {
+                    match &this.overlay {
+                        Some(_) => {}
+                        None => this.focus_code(window, cx),
+                    }
+                }
+            });
+        });
     }
 
     pub fn agent_needs_you(&mut self, cx: &mut Context<Self>) {

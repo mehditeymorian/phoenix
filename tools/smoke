@@ -122,6 +122,17 @@ try:
         time.sleep(1)
         if f"phoenix::{command}" not in log.read_text()[before:]:
             bad.append(f"{command} by its shortcut")
+    # A tool without a field of its own once left the keyboard with nobody after the next popup closed.
+    key("ctrl+shift+1", "ctrl+alt+1")
+    time.sleep(0.6)
+    key("Escape")
+    time.sleep(0.6)
+    before = len(log.read_text())
+    run("xdotool", "keydown", "Control_L")
+    time.sleep(1)
+    run("xdotool", "keyup", "Control_L")
+    if "numbers Left" not in log.read_text()[before:]:
+        bad.append("numbers while Control is held")
     if app.poll() is not None or "panicked at" in log.read_text():
         print(log.read_text()[-3000:])
         bad.append("two projects in a window")

@@ -116,6 +116,7 @@ press_keys() {
   for wanted in FindAnything NextEditorTab PreviousEditorTab NextProject PreviousProject FindCommand RecentFiles PickTool PickFromBar; do
     grep -q "phoenix::$wanted" "$work/log" || missing="$missing $wanted"
   done
+  grep -q 'numbers Left' "$work/log" || missing="$missing numbers"
   if [ -n "$missing" ]; then
     cat "$work/log"
     echo "::error::These shortcuts did nothing on a Mac:$missing"

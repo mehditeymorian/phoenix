@@ -234,6 +234,9 @@ impl Workspace {
             cx.background_executor().timer(Duration::from_millis(350)).await;
             let _ = this.update(cx, |this, cx| {
                 this.held = Some(next);
+                if std::env::var_os("PHOENIX_KEYS").is_some() {
+                    log::info!("numbers {next:?}");
+                }
                 cx.notify();
             });
         });
@@ -1543,8 +1546,8 @@ impl Render for Workspace {
             .text_size(px(13.))
             .line_height(px(18.))
             .on_modifiers_changed(cx.listener(Self::modifiers))
-            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.spoiled = true;
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.spoiled = if cfg!(target_os = "macos") { event.modifiers.platform } else { event.modifiers.control };
                 this.let_go(cx)
             }))
             .on_drag_move(cx.listener(Self::drag))
