@@ -234,7 +234,8 @@ impl Render for FindDialog {
         };
         let top = div()
             .h(px(42.))
-            .px(px(14.))
+            .pl(px(14.))
+            .pr(px(BUTTONS + 4.))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -1394,12 +1395,11 @@ impl Render for SettingsView {
                             .h(px(46.))
                             .flex_none()
                             .pl(px(22.))
-                            .pr(px(10.))
+                            .pr(px(BUTTONS))
                             .flex()
                             .items_center()
                             .child(div().flex_1().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                            .child(icon_button("file", "file", "Edit the settings file", cx).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Edit(Settings::path())))))
-                            .child(icon_button("close", "close", "Close", cx).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close)))),
+                            .child(icon_button("file", "file", "Edit the settings file", cx).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Edit(Settings::path()))))),
                     )
                     .child(div().id("settings-body").flex_1().min_h(px(0.)).overflow_y_scroll().px(px(22.)).pb(px(18.)).child(body)),
             )

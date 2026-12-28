@@ -47,7 +47,7 @@ actions!(
         OptimizeImports, RunSelected, DebugSelected, RunHere, DebugHere, ChooseRun, StopRun, Save, SaveAll, CloseTab, ReopenTab, NextEditorTab,
         PreviousEditorTab, GoBack, GoForward, GoToLine, FindInFile, ReplaceInFile, FindNext, FindPrevious, CommitChanges, Push, Pull, Branches,
         ShowDiff, Annotate, FileHistory, ProjectTool, CommitTool, StructureTool, FindTool, RunTool, DebugTool, ProblemsTool, GitTool, TerminalTool,
-        AgentTool, ToggleBreakpoint, Resume, StepOver, StepInto, StepOut, SplitRight, ToggleTheme, AskAgent, HideTools, LanguagePacks, Engines,
+        AgentTool, ToggleBreakpoint, Resume, StepOver, StepInto, StepOut, SplitRight, ToggleTheme, AskAgent, HideTools, MinimizeWindow, CloseToolWindow, LanguagePacks, Engines,
         BiggerText, SmallerText, NewTerminal, SelectInProject, Fetch, MergeBranch, RebaseBranch, Stash, Unstash, ResolveConflicts, CompareWithBranch,
         CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview, DatabaseTool, PluginsPage, ProfileSelected, OpenProfile, RunCoverage, ClearMarks,
         AttachToProcess, RunToCursor, EditBreakpoint, MuteBreakpoints, EvaluateExpression, IndexActivity, PauseIndexing, CheckUpdates, Licences, ManageProjects, NextProject, PreviousProject, CloseProject, Worktrees, CheckAllFiles, LocalHistory, ToggleBookmark, Bookmarks, RecentLocations, PasteFromHistory, Scratch, Todos, PeekDefinition, WriteCommitMessage, EditWithAgent, ExplainWithAgent, ReviewWithAgent, FixRunWithAgent
@@ -170,6 +170,8 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "View", "New Terminal", NewTerminal;
         "View", "Agent", AgentTool;
         "View", "Database", DatabaseTool;
+        "View", "Minimize Tool Window", MinimizeWindow;
+        "View", "Close Tool Window", CloseToolWindow;
         "View", "Hide or Restore All Tool Windows", HideTools;
         "View", "Next Tab", NextEditorTab;
         "View", "Previous Tab", PreviousEditorTab;
@@ -533,6 +535,7 @@ fn built_in() -> Vec<KeyBinding> {
         KeyBinding::new("shift-f9", DebugSelected, None),
         KeyBinding::new(cmd!("f2"), StopRun, None),
         KeyBinding::new(cmd!("shift-f12"), HideTools, None),
+        KeyBinding::new("shift-escape", MinimizeWindow, None),
         KeyBinding::new("shift-f4", MoveToNewWindow, None),
         KeyBinding::new("alt-tab", NextSplit, None),
         KeyBinding::new(cmd!("shift-p"), TogglePreview, None),

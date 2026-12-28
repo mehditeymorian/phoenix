@@ -120,6 +120,7 @@ impl Workspace {
             Tool::Problems => project.diagnostics.values().flatten().any(|d| d.severity == Severity::Error),
             _ => false,
         };
+        let keeps = !open && self.keeps(tool, cx);
         let dot = if tool == Tool::Problems { theme.error } else if tool == Tool::Agent { theme.accent } else { theme.added };
         div()
             .id(name)
@@ -135,6 +136,8 @@ impl Workspace {
             .tooltip(move |_, cx| tooltip(format!("{title}  {keys}").into(), cx))
             .child(icon(&glyph, if open { theme.on_accent } else { theme.muted }).size(px(18.)))
             .when(busy, |d| d.child(div().absolute().top(px(4.)).right(px(4.)).size(px(7.)).rounded_full().bg(dot).border_1().border_color(theme.frame)))
+            // Minimized, with something still in it.
+            .when(keeps, |d| d.child(div().absolute().bottom(px(2.)).w(px(10.)).h(px(2.)).rounded_full().bg(theme.muted)))
             .children(number.filter(|_| self.held == Some(if right { Held::Right } else { Held::Left })).map(|n| number_badge(n, cx)))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle_tool(tool, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| this.tool_menu(tool, event.position, window, cx)))
@@ -146,14 +149,16 @@ impl Workspace {
     }
 
     fn tool_menu(&mut self, tool: Tool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.tools.place(tool);
-        let mut items: Vec<MenuItem> = Place::ALL
-            .into_iter()
-            .map(|place| {
-                let mark = if place == now { "\u{2713}  " } else { "      " };
-                MenuItem::new(format!("{mark}{}", place.name()), move |w, _, cx| w.move_tool(tool, place, cx))
-            })
-            .collect();
+        let (now, open) = (self.tools.place(tool), self.tools.is_open(tool));
+        let mut items = vec![MenuItem::new(if open { "Minimize" } else { "Open" }, move |w, window, cx| w.toggle_tool(tool, window, cx))];
+        if open || self.keeps(tool, cx) {
+            items.push(MenuItem::new("Close", move |w, window, cx| w.close_tool(tool, window, cx)));
+        }
+        items.push(MenuItem::separator());
+        items.extend(Place::ALL.into_iter().map(|place| {
+            let mark = if place == now { "\u{2713}  " } else { "      " };
+            MenuItem::new(format!("{mark}{}", place.name()), move |w, _, cx| w.move_tool(tool, place, cx))
+        }));
         items.push(MenuItem::separator());
         for (label, up) in [("Move up", true), ("Move down", false)] {
             items.push(MenuItem::new(label, move |w, _, cx| {
@@ -874,11 +879,12 @@ impl Workspace {
         let bar = div()
             .h(px(36.))
             .flex_none()
-            .px(px(8.))
+            .pl(px(8.))
+            .pr(px(BUTTONS))
             .flex()
             .items_center()
             .gap(px(3.))
-            .children(tabs)
+            .child(div().id("terminal-tabs").flex_shrink(1.).min_w(px(0.)).overflow_x_scroll().flex().gap(px(3.)).children(tabs))
             .when(!is_run, |d| d.child(icon_button("new-terminal", "plus", "New terminal", cx).on_click(cx.listener(|this, _, window, cx| this.new_terminal(None, window, cx)))))
             .child(div().flex_1())
             .children(status.map(|s| div().px(px(8.)).text_size(px(12.)).text_color(theme.muted).child(s)))
@@ -916,7 +922,15 @@ impl Workspace {
 
     fn tool_panel(&self, tool: Tool, cx: &mut Context<Self>) -> Div {
         let theme = Theme::of(cx).clone();
-        div().rounded(px(10.)).overflow_hidden().bg(theme.panel).text_color(theme.text).child(self.tool_view(tool, cx))
+        div()
+            .relative()
+            .rounded(px(10.))
+            .overflow_hidden()
+            .bg(theme.panel)
+            .text_color(theme.text)
+            .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.last_tool = Some(tool)))
+            .child(self.tool_view(tool, cx))
+            .child(self.tool_buttons(tool, cx))
     }
 
     fn divider(&self, dock: Dock) -> Stateful<Div> {
@@ -1018,6 +1032,7 @@ impl Workspace {
                 )
             })
             .children(right.into_iter().map(|r| div().flex_none().child(r)))
+            .children(self.parked_chips(cx))
             .child(
                 div()
                     .id("memory")
@@ -1152,7 +1167,7 @@ impl Workspace {
             .py(px(6.))
             .text_size(px(13.))
             .child(
-                div().px(px(14.)).h(px(34.)).flex().items_center().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Memory")).when(!alone, |d| d.child(div().font_family(CODE_FONT).font_weight(FontWeight::BOLD).child(usage::format(total)))),
+                div().pl(px(14.)).pr(px(BUTTONS + 4.)).h(px(34.)).flex().items_center().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Memory")).when(!alone, |d| d.child(div().font_family(CODE_FONT).font_weight(FontWeight::BOLD).child(usage::format(total)))),
             )
             .child(div().id("memory-list").max_h(px(320.)).overflow_y_scroll().children(list))
             .child(div().my(px(6.)).h(px(1.)).bg(theme.border))
@@ -1214,21 +1229,22 @@ impl Workspace {
             return Some(shade.on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| this.dismiss(window, cx))).child(menu).into_any_element());
         }
         if let Overlay::Memory = overlay {
-            let panel = div().absolute().right(px(10.)).bottom(px(34.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.render_memory(cx));
+            let panel = div().absolute().right(px(10.)).bottom(px(34.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.render_memory(cx)).child(self.popup_buttons(11., cx));
             return Some(shade.child(panel).into_any_element());
         }
-        let (content, top) = match overlay {
-            Overlay::Picker(picker) => (picker.clone().into_any_element(), 0.13),
-            Overlay::Find(dialog) => (dialog.clone().into_any_element(), 0.09),
-            Overlay::Breakpoint(view) => (view.clone().into_any_element(), 0.2),
-            Overlay::Connect(view) => (view.clone().into_any_element(), 0.12),
-            Overlay::Settings(view) => (view.clone().into_any_element(), 0.1),
-            Overlay::Projects(view) => (view.clone().into_any_element(), 0.12),
-            Overlay::Prompt(prompt) => (self.render_prompt(prompt, cx).into_any_element(), 0.24),
+        // What it is, how far down the window, and where in it the buttons are.
+        let (content, top, buttons) = match overlay {
+            Overlay::Picker(picker) => (picker.clone().into_any_element(), 0.13, 8.),
+            Overlay::Find(dialog) => (dialog.clone().into_any_element(), 0.09, 9.),
+            Overlay::Breakpoint(view) => (view.clone().into_any_element(), 0.2, 15.),
+            Overlay::Connect(view) => (view.clone().into_any_element(), 0.12, 20.),
+            Overlay::Settings(view) => (view.clone().into_any_element(), 0.1, 11.),
+            Overlay::Projects(view) => (view.clone().into_any_element(), 0.12, 12.),
+            Overlay::Prompt(prompt) => (self.render_prompt(prompt, cx).into_any_element(), 0.24, 15.),
             Overlay::Menu(..) | Overlay::Memory => return None,
         };
         // Clicks inside must not reach the shade.
-        let content = div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(content);
+        let content = div().relative().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(content).child(self.popup_buttons(buttons, cx));
         Some(shade.flex().flex_col().items_center().pt(window.viewport_size().height * top).child(content).into_any_element())
     }
 
@@ -1249,7 +1265,7 @@ impl Workspace {
                     }
                 }))
             })
-            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(prompt.title.clone()))
+            .child(div().pr(px(BUTTONS - 10.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(prompt.title.clone()))
             .when(!prompt.text.is_empty(), |d| {
                 // "This runs:" and a blank line come before a command, which should look like one.
                 let (text, command) = prompt.text.split_once(":\n\n").map_or((prompt.text.to_string(), None), |(t, c)| (format!("{t}:"), Some(c.to_string())));
@@ -1392,6 +1408,8 @@ impl Workspace {
             crate::database::RunStatement => |t, w, cx| if !t.run_mark(cx) { t.run_sql_file(w, cx) };
             AgentTool => |t, w, cx| t.toggle_tool(Tool::Agent, w, cx);
             NewTerminal => |t, w, cx| t.new_terminal(None, w, cx);
+            MinimizeWindow => |t, w, cx| t.minimize_front(w, cx);
+            CloseToolWindow => |t, w, cx| t.close_front(w, cx);
             HideTools => |t, _w, cx| { t.tools.hide_all(); t.save_session(cx); cx.notify() };
             SplitDown => |t, w, cx| t.split(true, w, cx);
             Unsplit => |t, w, cx| t.unsplit(w, cx);
@@ -1532,6 +1550,10 @@ impl Render for Workspace {
                 .text_size(px(13.))
                 .child(icon(if error { "problems" } else { "check" }, if error { theme.error } else { theme.added }))
                 .child(div().min_w(px(0.)).child(text))
+                .child(div().id("toast-close").flex_none().size(px(18.)).flex().items_center().justify_center().rounded(px(5.)).cursor_pointer().hover(|s| s.bg(theme.hover)).child(small_icon("close", theme.muted).size(px(11.))).on_click(cx.listener(|this, _, _, cx| {
+                    this.toast = None;
+                    cx.notify();
+                })))
         });
         let root = div()
             .size_full()

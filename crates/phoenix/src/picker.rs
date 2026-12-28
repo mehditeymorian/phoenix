@@ -3,7 +3,7 @@
 use crate::assets::CODE_FONT;
 use crate::editor::{self, Editor, EditorEvent};
 use crate::theme::Theme;
-use crate::ui::{matched_text, popup};
+use crate::ui::{BUTTONS, matched_text, popup};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use std::ops::Range;
@@ -29,7 +29,7 @@ pub type Source = Rc<dyn Fn(usize, String, &mut Window, &mut App) -> Task<Vec<It
 
 pub struct Picker {
     pub query: Entity<Editor>,
-    title: SharedString,
+    pub title: SharedString,
     tabs: Vec<SharedString>,
     tab: usize,
     source: Source,
@@ -154,15 +154,17 @@ impl Render for Picker {
         });
         let header = div()
             .h(px(40.))
-            .px(px(10.))
+            .pl(px(10.))
+            .pr(px(BUTTONS))
             .flex()
             .items_center()
             .gap(px(2.))
-            .when(!self.title.is_empty(), |d| d.child(div().px(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(self.title.clone())))
+            .when(!self.title.is_empty(), |d| d.child(div().min_w(px(0.)).truncate().px(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(self.title.clone())))
             .children(tabs);
         let search = div()
             .h(px(42.))
-            .px(px(16.))
+            .pl(px(16.))
+            .pr(px(if self.title.is_empty() && self.tabs.is_empty() { BUTTONS } else { 16. }))
             .flex()
             .items_center()
             .gap(px(10.))

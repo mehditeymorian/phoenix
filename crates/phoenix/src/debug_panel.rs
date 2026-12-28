@@ -576,7 +576,7 @@ impl Render for BreakpointEdit {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(format!("Breakpoint at {name}:{}", self.line + 1)))
+            .child(div().pr(px(BUTTONS - 10.)).truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(format!("Breakpoint at {name}:{}", self.line + 1)))
             .child(row("Stop only if", 0))
             .child(row("From this hit on", 1))
             .child(row("Print, do not stop", 2))

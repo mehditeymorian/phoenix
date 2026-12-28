@@ -49,6 +49,8 @@ Code repeats itself. The grey text is the longest beginning of the current line 
 
 A window holds rooms, and each is a complete workspace. Only the one in front is drawn. The others keep their index, terminals and agents, but may not take the keyboard or open anything: they raise a dot. A project restored from last time is only a name until it is clicked.
 
+Minimizing and closing are the same for every tool window and popup and live in `workspace/windows.rs`. A minimized popup is kept whole, with its fields, results and subscriptions, and comes back by the same shortcut. Closing drops it. A tool that holds something, such as a terminal or a conversation, shows a line under its icon while it is minimized.
+
 ## Installing servers and debuggers
 
 Go, npm and pip already solve downloading, checksums and versions, so Phoenix runs them instead of replacing them. Each version goes to a folder of its own under one tools folder, and a link says which is in use. The user's own programs are never changed, and are used when there is none here.

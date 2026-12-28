@@ -34,6 +34,9 @@ impl Workspace {
             // Pressing Shift twice again moves along the tabs.
             return picker.clone().update(cx, |p, cx| p.cycle_tab(1, window, cx));
         }
+        if tab == 0 && self.unpark_named("Find Anything", window, cx) {
+            return;
+        }
         let weak = cx.entity().downgrade();
         let project = self.project.clone();
         let recent = self.recent.clone();

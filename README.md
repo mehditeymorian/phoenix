@@ -57,6 +57,8 @@ Words, keywords and project names appear at once, and the language server joins 
 
 Hold <kbd>⌘</kbd> and every tool on the left shows its number. Add <kbd>⌥</kbd> for the title bar, or <kbd>⌃</kbd> for the right side. Elsewhere it is <kbd>Ctrl</kbd>, with <kbd>Alt</kbd> and <kbd>Shift</kbd>. All other shortcuts can be changed, and there is a VS Code set to start from.
 
+Every window has the same two buttons. **Minimize** (<kbd>⇧</kbd> <kbd>Esc</kbd>) puts it away as it is: a tool waits behind its icon with its programs still running, and a search or the settings wait at the bottom of the window. **Close** also ends what is inside, and asks first when that would stop something.
+
 ### And when you need more
 
 | | |

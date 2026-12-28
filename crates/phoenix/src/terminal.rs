@@ -53,6 +53,8 @@ pub enum TerminalEvent {
 pub struct Terminal {
     term: Arc<FairMutex<Term<Proxy>>>,
     sender: EventLoopSender,
+    /// The terminal device and its shell, to see whether something else has the foreground.
+    device: Option<(std::fs::File, u32)>,
     grid: Grid,
     cwd: PathBuf,
     pub title: String,
@@ -92,6 +94,7 @@ impl Terminal {
         let options = tty::Options { shell: Some(tty::Shell::new(shell, args)), working_directory: Some(cwd.to_path_buf()), drain_on_exit: true, env };
         let window = WindowSize { num_lines: 24, num_cols: 100, cell_width: 8, cell_height: 16 };
         let pty = tty::new(&options, window, 0)?;
+        let device = pty.file().try_clone().ok().map(|file| (file, pty.child().id()));
         let proxy = Proxy(sender);
         let config = Config { scrolling_history: 10_000, ..Default::default() };
         let term = Arc::new(FairMutex::new(Term::new(config, &grid, proxy.clone())));
@@ -99,7 +102,7 @@ impl Terminal {
         let channel = event_loop.channel();
         event_loop.spawn();
         let cwd = cwd.to_path_buf();
-        Ok(cx.new(|cx| Self::new(title, term, channel, events, grid, cwd, cx)))
+        Ok(cx.new(|cx| Self::new(title, term, channel, device, events, grid, cwd, cx)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -107,6 +110,7 @@ impl Terminal {
         title: String,
         term: Arc<FairMutex<Term<Proxy>>>,
         channel: EventLoopSender,
+        device: Option<(std::fs::File, u32)>,
         mut events: futures::channel::mpsc::UnboundedReceiver<TermEvent>,
         grid: Grid,
         cwd: PathBuf,
@@ -135,6 +139,7 @@ impl Terminal {
         Self {
             term,
             sender: channel,
+            device,
             grid,
             cwd,
             title,
@@ -166,6 +171,13 @@ impl Terminal {
 
     pub fn is_running(&self) -> bool {
         self.exited.is_none()
+    }
+
+    /// Whether the shell has started something that has not ended.
+    pub fn is_busy(&self) -> bool {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: the file is open for as long as this is.
+        self.is_running() && self.device.as_ref().is_some_and(|(file, shell)| { let front = unsafe { libc::tcgetpgrp(file.as_raw_fd()) }; front > 0 && front as u32 != *shell })
     }
 
     /// Asks the program to stop, as Ctrl+C would.

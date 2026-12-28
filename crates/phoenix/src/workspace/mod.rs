@@ -12,6 +12,7 @@ mod plugin;
 mod switch;
 mod tools;
 mod view;
+mod windows;
 
 use crate::agent::AgentPanel;
 use crate::dialogs::{FindBar, FindBarClosed, FindDialog, FindEvent, Page, SettingsEvent, SettingsView};
@@ -191,6 +192,12 @@ pub struct Workspace {
     runs: Vec<Entity<Terminal>>,
     run: usize,
     overlay: Option<(Overlay, Vec<Subscription>)>,
+    /// Has the keyboard while the popup is up.
+    overlay_focus: Option<FocusHandle>,
+    /// Popups that were put away.
+    parked: Vec<windows::Parked>,
+    /// The tool window used last.
+    last_tool: Option<Tool>,
     return_focus: Option<FocusHandle>,
     toast: Option<(String, bool)>,
     toast_timer: Task<()>,
@@ -358,6 +365,9 @@ impl Workspace {
             runs: Vec::new(),
             run: 0,
             overlay: None,
+            overlay_focus: None,
+            parked: Vec::new(),
+            last_tool: None,
             return_focus: None,
             toast: None,
             toast_timer: Task::ready(()),
@@ -972,6 +982,7 @@ impl Workspace {
         crate::ui::MENU_OPEN.store(matches!(overlay, Overlay::Menu(..) | Overlay::Memory), std::sync::atomic::Ordering::Relaxed);
         self.overlay = Some((overlay, subscriptions));
         window.focus(&focus, cx);
+        self.overlay_focus = Some(focus);
         cx.notify();
     }
 
@@ -982,11 +993,16 @@ impl Workspace {
         }
         crate::ui::MENU_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
         if self.overlay.take().is_some() {
-            let focus = self.return_focus.take().or_else(|| self.active_tab().map(|t| t.focus(cx))).unwrap_or(self.focus.clone());
-            window.focus(&focus, cx);
-            self.keep_keyboard(window, cx);
-            cx.notify();
+            self.give_back_keyboard(window, cx);
         }
+    }
+
+    /// To what had it before the popup.
+    fn give_back_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.return_focus.take().or_else(|| self.active_tab().map(|t| t.focus(cx))).unwrap_or(self.focus.clone());
+        window.focus(&focus, cx);
+        self.keep_keyboard(window, cx);
+        cx.notify();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1031,6 +1047,10 @@ impl Workspace {
     }
 
     pub fn open_settings(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        // The first page is what the button means, not a page that was asked for.
+        if page == Page::Appearance && self.unpark_named("Settings", window, cx) {
+            return;
+        }
         let project = self.project.clone();
         let view = cx.new(|cx| SettingsView::new(project, page, window, cx));
         let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
@@ -1056,6 +1076,9 @@ impl Workspace {
             return self.show_toast("Open a folder to search its files".into(), false, cx);
         }
         let initial = self.active_editor().map(|e| e.read(cx).selected_text(cx)).filter(|t| !t.contains('\n')).unwrap_or_default();
+        if initial.is_empty() && mask.is_none() && self.unpark_named("Find in Files", window, cx) {
+            return;
+        }
         let dialog = FindDialog::new(self.project.clone(), &initial, mask, window, cx);
         let subscription = cx.subscribe_in(&dialog, window, |this, _, event, window, cx| {
             this.dismiss(window, cx);
@@ -1092,6 +1115,7 @@ impl Workspace {
 
     pub fn show_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.tools.show(tool);
+        self.last_tool = Some(tool);
         self.save_session(cx);
         if let Tool::Plugin(id) = tool {
             self.show_plugin_panel(id, cx);
@@ -1102,14 +1126,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens a tool window and focuses it; a second press closes it.
+    /// Opens a tool window and focuses it; a second press minimizes it.
     pub fn toggle_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         if self.tools.is_open(tool) {
-            self.tools.hide(tool);
-            self.save_session(cx);
-            let focus = self.active_tab().map(|t| t.focus(cx)).unwrap_or(self.focus.clone());
-            window.focus(&focus, cx);
-            return cx.notify();
+            return self.put_away(tool, window, cx);
         }
         self.show_tool(tool, cx);
         let focus = match tool {

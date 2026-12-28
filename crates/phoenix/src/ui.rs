@@ -181,6 +181,9 @@ pub fn popup(cx: &App) -> Div {
         .occlude()
 }
 
+/// Room that a title row leaves for the buttons that minimize and close its window.
+pub const BUTTONS: f32 = 66.;
+
 /// The title row of a tool window.
 pub fn panel_header(title: impl Into<SharedString>, cx: &App) -> Div {
     let theme = Theme::of(cx);
@@ -191,7 +194,8 @@ pub fn panel_header(title: impl Into<SharedString>, cx: &App) -> Div {
         .items_center()
         .gap(px(2.))
         .pl(px(14.))
-        .pr(px(6.))
+        // The window's own buttons are there.
+        .pr(px(BUTTONS))
         .child(div().flex_1().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.text).child(title.into()))
 }
 

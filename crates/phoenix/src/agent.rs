@@ -113,6 +113,11 @@ impl AgentPanel {
     }
 
     /// Ends the conversation. Files keep their changes.
+    /// Something was said, or is about to be sent.
+    pub fn has_conversation(&self) -> bool {
+        !self.entries.is_empty() || self.waiting.is_some()
+    }
+
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         self.agent = None;

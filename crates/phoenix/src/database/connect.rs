@@ -186,7 +186,7 @@ impl Render for Connect {
             .gap(px(10.))
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &editor::Escape, _, cx| cx.emit(Done)))
-            .child(div().flex().items_center().child(div().flex_1().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(if self.old.is_some() { "Change connection" } else { "New connection" })).child(kinds))
+            .child(div().pr(px(BUTTONS - 10.)).flex().items_center().child(div().flex_1().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(if self.old.is_some() { "Change connection" } else { "New connection" })).child(kinds))
             .when(!sqlite, |d| d.child(row("Address", ADDRESS)))
             .child(row("Name", NAME))
             .when(sqlite, |d| d.child(row("File", 7)))
