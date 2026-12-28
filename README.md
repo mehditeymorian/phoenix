@@ -2,6 +2,8 @@
 
 A native IDE for any language, written in Rust. *Kargah* (کارگاه) is Persian for workshop, and for a loom.
 
+![Kargah editing Go](assets/screenshot.webp)
+
 It aims for the cohesion of the JetBrains IDEs without one app per language and without gigabytes of memory. There is no web view and no JVM: the interface is drawn on the GPU with [GPUI](https://github.com/zed-industries/gpui).
 
 **Status: 0.1, early.** It is usable on real projects, and it has rough edges. See [what is missing](#what-is-missing).
