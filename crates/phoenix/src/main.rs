@@ -19,6 +19,7 @@ mod plugins;
 mod preview;
 mod profile_view;
 mod project;
+mod projects;
 mod settings;
 mod terminal;
 mod theme;
@@ -148,20 +149,25 @@ fn open_paths(targets: Vec<Target>, cx: &mut App) {
 }
 
 pub fn open_window(root: Option<PathBuf>, files: Vec<Target>, cx: &mut App) {
-    open(root, None, files, cx);
+    open(root, None, files, None, cx);
+}
+
+/// Opens a project where another window is, and closes that one once the new one shows.
+pub fn open_in_place(root: PathBuf, replace: Option<(AnyWindowHandle, WindowBounds)>, cx: &mut App) {
+    open(Some(root), None, Vec::new(), replace, cx);
 }
 
 /// Another window over a project that is already open. They share everything but their layout.
 pub fn open_project_window(project: Entity<project::Project>, files: Vec<Target>, cx: &mut App) {
     let root = project.read(cx).root.clone();
-    open(root, Some(project), files, cx);
+    open(root, Some(project), files, None, cx);
 }
 
-fn open(root: Option<PathBuf>, over: Option<Entity<project::Project>>, files: Vec<Target>, cx: &mut App) {
+fn open(root: Option<PathBuf>, over: Option<Entity<project::Project>>, files: Vec<Target>, replace: Option<(AnyWindowHandle, WindowBounds)>, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(if root.is_some() { 1440. } else { 1000. }), px(900.)), cx);
     let title = root.as_ref().and_then(|r| r.file_name()).map_or("Phoenix".into(), |n| n.to_string_lossy().to_string());
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(replace.as_ref().map_or(WindowBounds::Windowed(bounds), |r| r.1)),
         titlebar: Some(TitlebarOptions { title: Some(title.into()), appears_transparent: true, traffic_light_position: Some(point(px(13.), px(13.))) }),
         window_min_size: Some(size(px(640.), px(420.))),
         app_owns_titlebar_drag: true,
@@ -188,9 +194,12 @@ fn open(root: Option<PathBuf>, over: Option<Entity<project::Project>>, files: Ve
         });
         workspace
     });
-    cx.spawn(async move |_| {
-        if let Err(error) = opened.await {
-            log::error!("window: {error:#}");
+    cx.spawn(async move |cx| match opened.await {
+        Err(error) => log::error!("window: {error:#}"),
+        Ok(_) => {
+            if let Some((old, _)) = replace {
+                let _ = old.update(cx, |_, window, _| window.remove_window());
+            }
         }
     })
     .detach();

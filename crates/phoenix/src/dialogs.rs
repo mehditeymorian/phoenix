@@ -549,6 +549,9 @@ pub struct SettingsView {
     editing: Option<ThemeEdit>,
     address: Option<Entity<Editor>>,
     note: Option<String>,
+    find_key: Entity<Editor>,
+    /// The command whose next keys are being listened for.
+    recording: Option<(&'static str, Subscription)>,
 }
 
 /// A theme being changed, with one field per colour.
@@ -568,8 +571,15 @@ pub enum SettingsEvent {
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
 impl SettingsView {
-    pub fn new(project: Entity<Project>, page: Page, cx: &mut Context<Self>) -> Self {
-        Self { project, page, focus: cx.focus_handle(), busy: None, editing: None, address: None, note: None }
+    pub fn new(project: Entity<Project>, page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let find_key = Editor::field("Find a command", window, cx);
+        cx.subscribe(&find_key, |_, _, event, cx| match event {
+            EditorEvent::Changed => cx.notify(),
+            EditorEvent::Cancelled => cx.emit(SettingsEvent::Close),
+            _ => {}
+        })
+        .detach();
+        Self { project, page, focus: cx.focus_handle(), busy: None, editing: None, address: None, note: None, find_key, recording: None }
     }
 
     fn choice(&self, id: &'static str, options: &[(&'static str, &'static str)], value: &str, cx: &mut Context<Self>, set: fn(&mut Settings, String)) -> Div {
@@ -1138,6 +1148,87 @@ impl SettingsView {
     }
 }
 
+impl SettingsView {
+    /// Listens for the next keys and gives them to a command. Escape changes nothing, Backspace takes the shortcut away.
+    fn record(&mut self, name: &'static str, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        let subscription = cx.intercept_keystrokes(move |event, _, cx| {
+            cx.stop_propagation();
+            let keys = event.keystroke.unparse(keymap::system());
+            let _ = weak.update(cx, |this, cx| {
+                this.recording = None;
+                match keys.as_str() {
+                    "escape" => this.note = None,
+                    "backspace" => {
+                        Settings::change(cx, |s| { s.keys.insert(name.into(), Vec::new()); });
+                        this.note = Some(format!("{name} has no shortcut now."));
+                    }
+                    _ => {
+                        let others = keymap::users_of(&keys, name, cx);
+                        Settings::change(cx, |s| { s.keys.insert(name.into(), vec![keys.clone()]); });
+                        this.note = (!others.is_empty()).then(|| format!("These keys were for {}, which gave them up.", others.join(" and ")));
+                    }
+                }
+                cx.refresh_windows();
+            });
+        });
+        self.recording = Some((name, subscription));
+        self.note = None;
+        cx.notify();
+    }
+
+    fn shortcuts(&self, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::of(cx).clone();
+        let settings = Settings::of(cx).clone();
+        let query = self.find_key.read(cx).text(cx).trim().to_lowercase();
+        let rows = keymap::commands().into_iter().enumerate().filter_map(|(i, (group, name, action))| {
+            let keys = shortcuts(&*action, cx);
+            // Finds commands by name, and by the keys themselves.
+            if !query.is_empty() && !name.to_lowercase().contains(&query) && !group.to_lowercase().contains(&query) && !keys.iter().any(|k| k.to_lowercase().contains(&query)) {
+                return None;
+            }
+            let listening = self.recording.as_ref().is_some_and(|r| r.0 == name);
+            let own = settings.keys.contains_key(name);
+            let chip = |text: String| div().h(px(23.)).px(px(8.)).flex().flex_none().items_center().rounded(px(6.)).border_1().border_color(if listening { theme.accent } else { theme.border }).font_family(CODE_FONT).text_size(px(12.)).child(text);
+            Some(
+                div()
+                    .py(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(13.)).child(name))
+                    .child(div().flex_none().text_size(px(12.)).text_color(theme.muted).child(group))
+                    .when(own, |d| {
+                        d.child(icon_button(("key-reset", i), "rollback", "Back to the usual keys", cx).size(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
+                            Settings::change(cx, |s| { s.keys.remove(name); });
+                            this.note = None;
+                            cx.refresh_windows();
+                        })))
+                    })
+                    .child(
+                        div().id(("key", i)).w(px(190.)).flex().justify_end().gap(px(5.)).cursor_pointer().tooltip(|_, cx| tooltip("Click, then press the new keys".into(), cx)).on_click(cx.listener(move |this, _, _, cx| this.record(name, cx))).map(|d| match (listening, keys.is_empty()) {
+                            (true, _) => d.child(chip("Press the keys…".into()).text_color(theme.accent)),
+                            (false, true) => d.child(chip("Add".into()).text_color(theme.faint)),
+                            _ => d.children(keys.into_iter().take(2).map(chip)),
+                        }),
+                    ),
+            )
+        });
+        let rows: Vec<_> = rows.collect();
+        div()
+            .child(self.setting("Start from", "The shortcuts of the editor you know. Your own changes stay on top.", self.choice("keymap", &[("IntelliJ", "IntelliJ"), ("VS Code", "VS Code")], &settings.keymap, cx, |s, v| s.keymap = v.into()), cx))
+            .child(div().my(px(8.)).h(px(30.)).px(px(9.)).flex().items_center().gap(px(7.)).rounded(px(7.)).border_1().border_color(theme.border).bg(theme.editor).child(small_icon("search", theme.muted)).child(div().flex_1().child(self.find_key.clone())))
+            .child(div().pb(px(6.)).text_size(px(12.)).text_color(if self.note.is_some() { theme.accent } else { theme.muted }).child(match (&self.recording, &self.note) {
+                (Some(_), _) => "Escape leaves it as it is. Backspace takes the shortcut away.".to_string(),
+                (None, Some(note)) => note.clone(),
+                _ => "Click a shortcut to change it.".to_string(),
+            }))
+            .children(rows)
+    }
+}
+
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
@@ -1234,15 +1325,7 @@ impl Render for SettingsView {
                         self.setting(&a.name, &a.note, div().max_w(px(320.)).truncate().font_family(CODE_FONT).text_size(px(11.5)).text_color(theme.muted).child(command), cx)
                     })),
             ),
-            Page::Keys => (
-                "Shortcuts",
-                div()
-                    .child(div().pb(px(8.)).text_size(px(12.5)).text_color(theme.muted).child("Shortcuts follow the IntelliJ keymap. Press Shift twice to search everywhere."))
-                    .children(keymap::commands().into_iter().filter_map(|(group, name, action)| {
-                        let keys = shortcut(&*action, cx)?;
-                        Some(self.setting(name, "", div().flex().gap(px(12.)).child(key_hint(group, cx)).child(div().w(px(110.)).text_right().font_family(CODE_FONT).text_size(px(12.)).child(keys)), cx).py(px(6.)))
-                    })),
-            ),
+            Page::Keys => ("Shortcuts", self.shortcuts(cx)),
         };
         let viewport = window.viewport_size();
         popup(cx)
@@ -1279,8 +1362,19 @@ impl Render for SettingsView {
 }
 
 /// The shortcut for a command, as the platform writes it.
+/// Every shortcut of a command, the preferred one first.
+pub fn shortcuts(action: &dyn Action, cx: &App) -> Vec<String> {
+    let os = keymap::system();
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    let mut out: Vec<String> = keymap.bindings_for_action(action).map(|b| b.keystrokes().iter().map(|k| k.display(os).to_string()).collect::<Vec<_>>().join(" ")).collect();
+    out.reverse();
+    out.dedup();
+    out
+}
+
 pub fn shortcut(action: &dyn Action, cx: &App) -> Option<String> {
-    let os = if cfg!(target_os = "macos") { OperatingSystem::Mac } else { OperatingSystem::Linux };
+    let os = keymap::system();
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
     let binding = keymap.bindings_for_action(action).last()?;

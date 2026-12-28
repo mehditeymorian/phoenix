@@ -11,6 +11,7 @@ macro_rules! icons {
 }
 icons!(
     "agent",
+    "bookmark",
     "branch",
     "bug",
     "bulb",
@@ -41,6 +42,7 @@ icons!(
     "package",
     "palette",
     "pause",
+    "pin",
     "play",
     "play-fill",
     "plus",

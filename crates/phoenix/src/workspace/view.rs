@@ -280,14 +280,8 @@ impl Workspace {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
                     .child(small_icon("down", theme.muted).size(px(11.)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                        let mut items = vec![MenuItem::new("Open Folder…", |_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx)), MenuItem::separator()];
-                        let current = this.project.read(cx).root.clone();
-                        items.extend(recent_projects().into_iter().filter(|p| Some(p) != current.as_ref()).take(12).map(|p| {
-                            let label = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                            MenuItem::new(label, move |_, _, cx| crate::open_window(Some(p.clone()), Vec::new(), cx))
-                        }));
-                        this.show_menu(event.position(), items, window, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_projects(window, cx);
                     })),
             )
             .when(has_repo, |d| {
@@ -584,14 +578,14 @@ impl Workspace {
                     .hover(|s| s.bg(theme.hover))
                     .child(name)
                     .child(div().text_size(px(12.)).text_color(theme.muted).truncate().child(place))
-                    .on_click(move |_, _, cx| crate::open_window(Some(path.clone()), Vec::new(), cx))
-            });
+                    .on_click(cx.listener(move |this, _, window, cx| this.switch_to(path.clone(), false, window, cx)))
+            }).collect::<Vec<_>>();
             return center
                 .child(div().relative().size(px(64.)).children([("a", 0xff6a2b), ("b", 0xf0401f)].map(|(part, color)| {
                     svg().path(format!("icons/mark-{part}.svg")).absolute().inset_0().size(px(64.)).text_color(rgb(color))
                 })))
                 .child(div().pb(px(4.)).text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("Phoenix"))
-                .child(button("open-folder", "Open Folder…", true, cx).on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx)))
+                .child(div().flex().gap(px(8.)).child(button("open-folder", "Open Folder…", true, cx).on_click(cx.listener(|this, _, window, cx| this.browse_project(window, cx)))).child(button("clone", "Clone…", false, cx).on_click(cx.listener(|this, _, window, cx| this.clone_project(window, cx)))).child(button("all-projects", "All projects", false, cx).on_click(cx.listener(|this, _, window, cx| this.show_projects(window, cx)))))
                 .child(div().h(px(8.)))
                 .children(recent);
         }
@@ -913,6 +907,7 @@ impl Workspace {
             Overlay::Breakpoint(view) => (view.clone().into_any_element(), 0.2),
             Overlay::Connect(view) => (view.clone().into_any_element(), 0.12),
             Overlay::Settings(view) => (view.clone().into_any_element(), 0.1),
+            Overlay::Projects(view) => (view.clone().into_any_element(), 0.12),
             Overlay::Prompt(prompt) => (self.render_prompt(prompt, cx).into_any_element(), 0.24),
             Overlay::Menu(..) => return None,
         };
@@ -1120,6 +1115,8 @@ impl Workspace {
             };
             Themes => |t, w, cx| t.open_settings(Page::Themes, w, cx);
             LanguagePacks => |t, w, cx| t.open_settings(Page::Languages, w, cx);
+            ManageProjects => |t, w, cx| t.show_projects(w, cx);
+            NextProject => |t, w, cx| t.next_project(w, cx);
             CheckUpdates => |t, w, cx| t.check_updates(w, cx);
             IndexActivity => |t, w, cx| { let s = w.viewport_size(); t.index_menu(point(s.width - px(460.), s.height - px(30.)), w, cx) };
             PauseIndexing => |t, _w, cx| t.project.update(cx, |p, cx| p.pause_indexing(cx));

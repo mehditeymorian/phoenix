@@ -99,17 +99,11 @@ impl Plugins {
         let mut keys = Vec::new();
         for (_, m) in &self.list {
             for a in m.actions.iter().filter(|a| !a.keys.is_empty()) {
-                // The keymap keeps its text for good, so a few bytes per reload stay behind.
-                let text: &'static str = Box::leak(if cfg!(target_os = "macos") { a.keys.clone() } else { a.keys.replace("cmd", "ctrl") }.into_boxed_str());
-                // Checked first: a binding with a typing mistake would end the app.
-                if text.split_whitespace().all(|k| Keystroke::parse(k).is_ok()) {
-                    keys.push(KeyBinding::new(text, PluginCommand { name: format!("{}/{}", m.id, a.id) }, Some("Workspace")));
-                } else {
-                    log::warn!("{}: {} is not a shortcut", m.id, a.keys);
-                }
+                keys.push((a.keys.clone(), PluginCommand { name: format!("{}/{}", m.id, a.id) }));
             }
         }
-        cx.bind_keys(keys);
+        cx.set_global(crate::keymap::PluginKeys(keys));
+        crate::keymap::bind(cx);
         #[derive(serde::Deserialize, Default)]
         struct Own {
             #[serde(default)]

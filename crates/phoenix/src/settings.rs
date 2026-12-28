@@ -18,6 +18,8 @@ pub struct Settings {
     pub autosave_seconds: u64,
     /// Asks GitHub once a day whether there is a newer Phoenix.
     pub check_updates: bool,
+    /// The set of shortcuts to start from: `IntelliJ` or `VS Code`.
+    pub keymap: String,
     /// Suggestions the user waved away, such as `language .proto` or `program gopls`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub quiet: Vec<String>,
@@ -30,6 +32,9 @@ pub struct Settings {
     /// Named arrangements of tool windows.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub layouts: std::collections::BTreeMap<String, crate::workspace::layout::Tools>,
+    /// Shortcuts of the user's own, by the name Find Action shows. An empty list takes the shortcut away.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub keys: std::collections::BTreeMap<String, Vec<String>>,
     /// The agent the panel starts with.
     pub agent: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -56,11 +61,13 @@ impl Default for Settings {
             format_on_save: true,
             autosave_seconds: 5,
             check_updates: true,
+            keymap: "IntelliJ".into(),
             quiet: Vec::new(),
             inlay_hints: true,
             language_servers: "on-demand".into(),
             idle_minutes: 10,
             layouts: Default::default(),
+            keys: Default::default(),
             agent: String::new(),
             agents: Vec::new(),
         }
@@ -95,7 +102,12 @@ impl Settings {
         if let Err(error) = std::fs::write(path, text) {
             log::error!("saving settings: {error}");
         }
+        let old = cx.global::<Settings>();
+        let rebind = old.keymap != settings.keymap || old.keys != settings.keys;
         cx.set_global(settings);
+        if rebind {
+            crate::keymap::bind(cx);
+        }
     }
 }
 
@@ -106,18 +118,66 @@ pub fn apply_theme(window: &gpui::Window, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Recently opened projects, newest first.
+/// A project Phoenix has opened before.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Known {
+    pub path: PathBuf,
+    /// Seconds since 1970.
+    #[serde(default)]
+    pub opened: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct KnownFile {
+    #[serde(default)]
+    project: Vec<Known>,
+}
+
+fn projects_file() -> PathBuf {
+    phoenix_core::paths::config_dir().join("projects.toml")
+}
+
+/// Every project opened before: pinned ones first, then the latest.
+pub fn known_projects() -> Vec<Known> {
+    let mut list = match std::fs::read_to_string(projects_file()) {
+        Ok(text) => toml::from_str::<KnownFile>(&text).unwrap_or_default().project,
+        // Before 0.5 there was only a list of paths, the latest first.
+        Err(_) => {
+            let old = std::fs::read_to_string(phoenix_core::paths::config_dir().join("recent")).unwrap_or_default();
+            let count = old.lines().count() as u64;
+            old.lines().enumerate().map(|(i, p)| Known { path: p.into(), opened: count - i as u64, pinned: false }).collect()
+        }
+    };
+    list.sort_by_key(|k| (!k.pinned, std::cmp::Reverse(k.opened)));
+    list
+}
+
+pub fn change_projects(change: impl FnOnce(&mut Vec<Known>)) {
+    let mut list = known_projects();
+    change(&mut list);
+    let _ = std::fs::create_dir_all(phoenix_core::paths::config_dir());
+    let _ = std::fs::write(projects_file(), toml::to_string_pretty(&KnownFile { project: list }).unwrap_or_default());
+}
+
+/// Projects that are still there, the latest first.
 pub fn recent_projects() -> Vec<PathBuf> {
-    let text = std::fs::read_to_string(phoenix_core::paths::config_dir().join("recent")).unwrap_or_default();
-    text.lines().map(PathBuf::from).filter(|p| p.is_dir()).collect()
+    let mut list = known_projects();
+    list.sort_by_key(|k| std::cmp::Reverse(k.opened));
+    list.into_iter().map(|k| k.path).filter(|p| p.is_dir()).collect()
 }
 
 pub fn remember_project(root: &std::path::Path) {
-    let mut list = recent_projects();
-    list.retain(|p| p != root);
-    list.insert(0, root.to_path_buf());
-    list.truncate(20);
-    let text: Vec<String> = list.iter().map(|p| p.to_string_lossy().to_string()).collect();
-    let _ = std::fs::create_dir_all(phoenix_core::paths::config_dir());
-    let _ = std::fs::write(phoenix_core::paths::config_dir().join("recent"), text.join("\n"));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    change_projects(|list| {
+        match list.iter_mut().find(|k| k.path == root) {
+            Some(known) => known.opened = now,
+            None => list.push(Known { path: root.to_path_buf(), opened: now, pinned: false }),
+        }
+        // Long lists only get in the way; pinned ones stay whatever their age.
+        let mut unpinned = 0;
+        list.sort_by_key(|k| std::cmp::Reverse(k.opened));
+        list.retain(|k| k.pinned || { unpinned += 1; unpinned <= 60 });
+    });
 }

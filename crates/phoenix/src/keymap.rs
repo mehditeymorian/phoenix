@@ -13,7 +13,7 @@ actions!(
         AgentTool, ToggleBreakpoint, Resume, StepOver, StepInto, StepOut, SplitRight, ToggleTheme, AskAgent, HideTools, LanguagePacks, Engines,
         BiggerText, SmallerText, NewTerminal, SelectInProject, Fetch, MergeBranch, RebaseBranch, Stash, Unstash, ResolveConflicts, CompareWithBranch,
         CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview, DatabaseTool, PluginsPage, ProfileSelected, OpenProfile, RunCoverage, ClearMarks,
-        AttachToProcess, RunToCursor, EditBreakpoint, MuteBreakpoints, EvaluateExpression, IndexActivity, PauseIndexing, CheckUpdates
+        AttachToProcess, RunToCursor, EditBreakpoint, MuteBreakpoints, EvaluateExpression, IndexActivity, PauseIndexing, CheckUpdates, ManageProjects, NextProject
     ]
 );
 
@@ -137,6 +137,8 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "View", "What the Index Did", IndexActivity;
         "View", "Pause or Continue Indexing", PauseIndexing;
         "View", "What Is Using Memory", Engines;
+        "File", "Manage Projects", ManageProjects;
+        "File", "Next Project Window", NextProject;
         "File", "Open Folder", OpenFolder;
         "File", "Open File", OpenFile;
         "File", "Save", Save;
@@ -157,7 +159,134 @@ macro_rules! cmd {
     };
 }
 
+/// What VS Code uses where it differs, by command. `cmd` becomes Control away from the Mac.
+const VS_CODE: &[(&str, &[&str])] = &[
+    ("Go to File", &["cmd-p"]),
+    ("Find Action", &["cmd-shift-p"]),
+    ("Go to Symbol", &["cmd-t"]),
+    ("File Structure", &["cmd-shift-o"]),
+    ("Go to Line", &["ctrl-g"]),
+    ("Go to Declaration", &["f12"]),
+    ("Go to Implementation", &["cmd-f12"]),
+    ("Find Usages", &["shift-f12"]),
+    ("Rename", &["f2"]),
+    ("Next Problem", &["f8"]),
+    ("Previous Problem", &["shift-f8"]),
+    ("Show Context Actions", &["cmd-.", "alt-enter"]),
+    ("Reformat Code", &["alt-shift-f"]),
+    ("Find in Files", &["cmd-shift-f"]),
+    ("Replace", &["cmd-alt-f"]),
+    ("Comment with Line Comment", &["cmd-/"]),
+    ("Duplicate Line or Selection", &["alt-shift-down"]),
+    ("Delete Line", &["cmd-shift-k"]),
+    ("Move Line Up", &["alt-up"]),
+    ("Move Line Down", &["alt-down"]),
+    ("Add Next Occurrence to Selection", &["cmd-d"]),
+    ("Select All Occurrences", &["cmd-shift-l"]),
+    ("Join Lines", &["ctrl-j"]),
+    ("Parameter Info", &["cmd-shift-space"]),
+    ("Back", &["ctrl--"]),
+    ("Forward", &["ctrl-shift--"]),
+    ("Project", &["cmd-shift-e", "cmd-b"]),
+    ("Commit Window", &["ctrl-shift-g"]),
+    ("Problems", &["cmd-shift-m"]),
+    ("Terminal", &["ctrl-`"]),
+    ("Split Right", &["cmd-\\"]),
+    ("Debug", &["f5"]),
+    ("Run", &["ctrl-f5"]),
+    ("Resume", &["f5"]),
+    ("Toggle Breakpoint", &["f9"]),
+    ("Step Over", &["f10"]),
+    ("Step Into", &["f11"]),
+    ("Step Out", &["shift-f11"]),
+    ("Source, Both or Preview", &["cmd-shift-v"]),
+    ("Manage Projects", &["ctrl-r"]),
+];
+
+/// Shortcuts of plugins, kept so that they survive a change of keymap: (keys, command).
+#[derive(Default)]
+pub struct PluginKeys(pub Vec<(String, crate::plugins::PluginCommand)>);
+impl Global for PluginKeys {}
+
+pub fn system() -> OperatingSystem {
+    if cfg!(target_os = "macos") { OperatingSystem::Mac } else { OperatingSystem::Linux }
+}
+
+fn here(keys: &str) -> String {
+    if cfg!(target_os = "macos") { keys.to_string() } else { keys.replace("cmd", "ctrl") }
+}
+
+/// The shortcuts a command has beyond the built-in ones: the user's own, else those of the chosen set.
+fn chosen(name: &str, settings: &crate::settings::Settings) -> Option<Vec<String>> {
+    if let Some(own) = settings.keys.get(name) {
+        return Some(own.clone());
+    }
+    let set = if settings.keymap == "VS Code" { VS_CODE } else { &[] };
+    set.iter().find(|c| c.0 == name).map(|c| c.1.iter().map(|k| here(k)).collect())
+}
+
+/// Whether two shortcuts could be meant at the same moment. Lists, tables and the terminal have their own keys.
+fn shared(binding: &KeyBinding) -> bool {
+    binding.predicate().is_none_or(|p| {
+        let text = p.to_string();
+        !["Picker", "Grid", "Terminal", "Merge", "Table", "Console", "Composer", "Tree", "Projects", "Diff"].iter().any(|own| text.contains(own) && !text.contains(&format!("!{own}")))
+    })
+}
+
+/// Commands that already answer to these keys in the editor or the window.
+pub fn users_of(keys: &str, but: &str, cx: &App) -> Vec<&'static str> {
+    let wanted: Vec<Keystroke> = keys.split_whitespace().filter_map(|k| Keystroke::parse_with_os(k, system()).ok()).collect();
+    let map = cx.key_bindings();
+    let map = map.borrow();
+    let mut out: Vec<&'static str> = commands()
+        .into_iter()
+        .filter(|(_, name, action)| *name != but && map.bindings_for_action(&**action).any(|b| shared(b) && same(b, &wanted)))
+        .map(|c| c.1)
+        .collect();
+    out.dedup();
+    out
+}
+
+fn same(binding: &KeyBinding, keys: &[Keystroke]) -> bool {
+    let own = binding.keystrokes();
+    own.len() == keys.len() && own.iter().zip(keys).all(|(a, b)| a.inner().modifiers == b.modifiers && a.inner().key == b.key)
+}
+
 pub fn bind(cx: &mut App) {
+    let mut keys = built_in();
+    let settings = crate::settings::Settings::of(cx).clone();
+    let mut own = Vec::new();
+    for (_, name, action) in commands() {
+        let Some(wanted) = chosen(name, &settings) else { continue };
+        // The command keeps working where it did, only by other keys.
+        let place = keys.iter().find(|b| b.action().partial_eq(&*action)).and_then(|b| b.predicate());
+        keys.retain(|b| !(shared(b) && b.action().partial_eq(&*action)));
+        for text in wanted {
+            match KeyBinding::load(&text, action.boxed_clone(), place.clone(), false, None, cx) {
+                Ok(binding) => own.push(binding),
+                Err(_) => log::warn!("settings.toml: {text:?} is not a shortcut"),
+            }
+        }
+    }
+    // A key does one thing: what the user chose, not what it did before.
+    for binding in &own {
+        let wanted: Vec<Keystroke> = binding.keystrokes().iter().map(|k| k.inner().clone()).collect();
+        keys.retain(|b| !(shared(b) && same(b, &wanted)));
+    }
+    let plugins: Vec<_> = cx.try_global::<PluginKeys>().map(|p| p.0.clone()).unwrap_or_default();
+    let place = KeyBindingContextPredicate::parse("Workspace").ok().map(std::rc::Rc::new);
+    for (text, command) in plugins {
+        match KeyBinding::load(&here(&text), Box::new(command), place.clone(), false, None, cx) {
+            Ok(binding) => keys.push(binding),
+            Err(_) => log::warn!("{text:?} is not a shortcut"),
+        }
+    }
+    cx.clear_key_bindings();
+    cx.bind_keys(keys);
+    cx.bind_keys(own);
+}
+
+fn built_in() -> Vec<KeyBinding> {
     let e = Some("Editor");
     let code = Some("Editor && code");
     let mut keys = vec![
@@ -299,6 +428,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("shift-f8", StepOut, None),
         KeyBinding::new("alt-f9", RunToCursor, None),
         KeyBinding::new("alt-f8", EvaluateExpression, None),
+        KeyBinding::new(cmd!("alt-p"), ManageProjects, None),
+        KeyBinding::new(cmd!("alt-`"), NextProject, None),
+        KeyBinding::new(cmd!("enter"), crate::projects::OpenInNewWindow, Some("Projects")),
         KeyBinding::new(cmd!("alt-f5"), AttachToProcess, None),
         KeyBinding::new(cmd!("shift-f8"), EditBreakpoint, code),
         KeyBinding::new("shift-f10", RunSelected, None),
@@ -362,7 +494,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-shift-f9", DebugHere, None),
         KeyBinding::new("ctrl-shift-j", editor::JoinLines, code),
     ]);
-    cx.bind_keys(keys);
+    keys
 }
 
 pub fn menus(cx: &App) {

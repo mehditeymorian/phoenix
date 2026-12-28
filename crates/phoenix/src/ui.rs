@@ -198,10 +198,6 @@ pub fn empty(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(div().max_w(px(320.)).child(text.into()))
 }
 
-pub fn key_hint(text: impl Into<SharedString>, cx: &App) -> Div {
-    div().text_size(px(12.)).text_color(Theme::of(cx).faint).child(text.into())
-}
-
 /// Shown while dragging a divider; draws nothing.
 pub struct NoDrag;
 impl Render for NoDrag {

@@ -7,6 +7,7 @@ mod git;
 pub mod layout;
 mod navigate;
 mod plugin;
+mod switch;
 mod tools;
 mod view;
 
@@ -133,6 +134,7 @@ pub enum Overlay {
     Picker(Entity<Picker>),
     Find(Entity<FindDialog>),
     Settings(Entity<SettingsView>),
+    Projects(Entity<crate::projects::ProjectsView>),
     Breakpoint(Entity<crate::debug_panel::BreakpointEdit>),
     Connect(Entity<crate::database::connect::Connect>),
     Prompt(Prompt),
@@ -910,7 +912,7 @@ impl Workspace {
 
     pub fn open_settings(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.project.clone();
-        let view = cx.new(|cx| SettingsView::new(project, page, cx));
+        let view = cx.new(|cx| SettingsView::new(project, page, window, cx));
         let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
             this.dismiss(window, cx);
             match event {
