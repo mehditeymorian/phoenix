@@ -11,7 +11,7 @@ root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 out = os.path.abspath(sys.argv[1])
 cross = "--macos" in sys.argv
 mac = cross or sys.platform == "darwin"
-cache = os.environ.get("KARGAH_GRAMMARS", os.path.expanduser("~/.cache/kargah-grammars"))
+cache = os.environ.get("PHOENIX_GRAMMARS", os.path.expanduser("~/.cache/phoenix-grammars"))
 os.makedirs(cache, exist_ok=True)
 
 
@@ -20,7 +20,7 @@ def build(line):
     folder = f"{cache}/{crate}-{version}"
     if not os.path.isdir(folder):
         url = f"https://static.crates.io/crates/{crate}/{crate}-{version}.crate"
-        request = urllib.request.Request(url, headers={"User-Agent": "kargah-build"})
+        request = urllib.request.Request(url, headers={"User-Agent": "phoenix-build"})
         with urllib.request.urlopen(request) as response:
             tarfile.open(fileobj=io.BytesIO(response.read())).extractall(cache, filter="data")
     target = f"{out}/{pack}"
@@ -31,7 +31,7 @@ def build(line):
     library = f"{target}/grammar.{'dylib' if mac else 'so'}"
     flags = ["-O2", "-fPIC", "-std=c11", "-w", "-fno-sanitize=undefined", f"-I{src}"] if cross else ["-O2", "-fPIC", "-std=c11", "-w", f"-I{src}"]
     if cross:
-        zig = os.environ.get("KARGAH_ZIG", "zig")
+        zig = os.environ.get("PHOENIX_ZIG", "zig")
         command = [zig, "cc", "-target", "aarch64-macos.13.0", "-dynamiclib", "-s", "-install_name", "@rpath/grammar.dylib"]
     else:
         command = [os.environ.get("CC", "cc"), "-dynamiclib" if mac else "-shared"] + ([] if mac else ["-s"])

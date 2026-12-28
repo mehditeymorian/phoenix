@@ -16,5 +16,5 @@ for arg in "$@"; do
     *) args+=("$arg") ;;
   esac
 done
-exec "${KARGAH_LD64:-ld64.lld-18}" -arch arm64 -platform_version macos 13.0 15.0 -syslibroot "$here/macos-stubs" \
+exec "${PHOENIX_LD64:-ld64.lld-18}" -arch arm64 -platform_version macos 13.0 15.0 -syslibroot "$here/macos-stubs" \
   -undefined dynamic_lookup -lSystem -adhoc_codesign "${args[@]}"

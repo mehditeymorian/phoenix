@@ -1,8 +1,10 @@
-# Kargah
+<img src="assets/icon.png" width="112" alt="">
 
-A native IDE for any language, written in Rust. *Kargah* (کارگاه) is Persian for workshop, and for a loom.
+# Phoenix
 
-![Kargah editing Go](assets/screenshot.webp)
+A native IDE for any language, written in Rust.
+
+![Phoenix editing Go](assets/screenshot.webp)
 
 It aims for the cohesion of the JetBrains IDEs without one app per language and without gigabytes of memory. There is no web view and no JVM: the interface is drawn on the GPU with [GPUI](https://github.com/zed-industries/gpui).
 
@@ -17,7 +19,7 @@ It aims for the cohesion of the JetBrains IDEs without one app per language and 
 - **Run and debug**: finds `main` functions, tests, npm scripts and make targets by itself. Breakpoints, stepping, variables, evaluate.
 - **Git**: commit chosen files, side-by-side diff, revert a single change, branches, log, blame, change marks in the gutter.
 - **Agents**: any program that speaks the [Agent Client Protocol](https://agentclientprotocol.com), such as Claude, Codex, Gemini CLI, Copilot or OpenCode.
-- **Quick look**: `kargah file.go:42` opens a file at once, with no project and no index.
+- **Quick look**: `phoenix file.go:42` opens a file at once, with no project and no index.
 
 Shortcuts follow the IntelliJ macOS keymap.
 
@@ -29,7 +31,7 @@ Shortcuts follow the IntelliJ macOS keymap.
 | **The index is on disk** | Names, structure and a trigram index of all text live in memory-mapped files. The system can drop those pages whenever it needs the memory. |
 | **Work is not repeated** | Reopening a project compares sizes and times and indexes only what changed. Indexing uses at most four threads, at low priority. |
 | **Language servers wait** | Reading, searching and jumping use the index. A server such as gopls starts at the first edit, completion or usage search, and stops after ten idle minutes. |
-| **It is in the status bar** | Memory of Kargah, each language server, the debugger and the agent, measured, always visible. |
+| **It is in the status bar** | Memory of Phoenix, each language server, the debugger and the agent, measured, always visible. |
 
 Measured on the Kubernetes repository (32,128 files, 5.7 million lines of Go) on a 4-core Linux machine with software rendering, on 28 December 2026. macOS has not been measured yet.
 
@@ -44,10 +46,10 @@ Measured on the Kubernetes repository (32,128 files, 5.7 million lines of Go) on
 
 ## AI native, not an AI harness
 
-Kargah contains no model, prompts or keys. It gives the agent you already use what an IDE knows: the project index, exact usages, current problems, unsaved text and what you are looking at. These are MCP tools, so they also work outside the app:
+Phoenix contains no model, prompts or keys. It gives the agent you already use what an IDE knows: the project index, exact usages, current problems, unsaved text and what you are looking at. These are MCP tools, so they also work outside the app:
 
 ```sh
-claude mcp add kargah -- kargah mcp /path/to/project
+claude mcp add phoenix -- phoenix mcp /path/to/project
 ```
 
 Edits go through open editors, so they can be undone. Agents that offer an ask-first mode are started in it. A snapshot is taken before the first prompt, and *Undo all* returns to it.
@@ -58,15 +60,15 @@ On an Apple silicon Mac with [Rust](https://rustup.rs):
 
 ```sh
 tools/build-packs target/release/packs   # language packs, needs Python 3 and the Xcode command line tools
-cargo run --release -p kargah
-tools/bundle-macos                       # dist/Kargah.app
+cargo run --release -p phoenix
+tools/bundle-macos                       # dist/Phoenix.app
 ```
 
 `tools/bundle-macos` also works on Linux with LLVM's linker, Zig and `rcodesign`; nothing from Apple's SDK is needed. The app itself runs on Linux too, which is how it is tested.
 
 ## Language packs
 
-Settings, Languages, or `kargah packs add go`. To make one, copy a folder from [`packs/`](packs):
+Settings, Languages, or `phoenix packs add go`. To make one, copy a folder from [`packs/`](packs):
 
 ```
 pack.toml        name, extensions, comments, server, debugger, run commands
@@ -76,12 +78,12 @@ symbols.scm      what Search Everywhere and Structure list
 runnables.scm    what gets a run arrow
 ```
 
-Then `kargah packs add ./my-pack`. A grammar is native code: install packs only from people you trust.
+Then `phoenix packs add ./my-pack`. A grammar is native code: install packs only from people you trust.
 
 ## Layout
 
-- `crates/kargah-core`: the engine, with no interface. Packs, index, LSP, DAP, git, ACP and MCP clients.
-- `crates/kargah`: the app.
+- `crates/phoenix-core`: the engine, with no interface. Packs, index, LSP, DAP, git, ACP and MCP clients.
+- `crates/phoenix`: the app.
 - `packs`: 26 languages.
 - [`docs/design.md`](docs/design.md): decisions and the research behind them.
 

@@ -1,8 +1,8 @@
 #!/bin/bash
-# Makes dist/Kargah.app and dist/Kargah.zip for Apple silicon, on a Mac or on Linux.
+# Makes dist/Phoenix.app and dist/Phoenix.zip for Apple silicon, on a Mac or on Linux.
 #
-# On Linux it also needs: lld, zig (KARGAH_ZIG), the aarch64-apple-darwin Rust target and rcodesign.
-# Signing is ad hoc unless KARGAH_SIGN names a Developer ID identity (Mac only).
+# On Linux it also needs: lld, zig (PHOENIX_ZIG), the aarch64-apple-darwin Rust target and rcodesign.
+# Signing is ad hoc unless PHOENIX_SIGN names a Developer ID identity (Mac only).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 target=aarch64-apple-darwin
@@ -10,20 +10,20 @@ if [ "$(uname)" != Darwin ]; then
   export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$PWD/tools/macos-link.sh"
   export CC_aarch64_apple_darwin="$PWD/tools/zigcc-macos.sh" SDKROOT="$PWD/tools/macos-stubs"
 fi
-cargo build --release -p kargah --target $target
-app=dist/Kargah.app
+cargo build --release -p phoenix --target $target
+app=dist/Phoenix.app
 rm -rf dist && mkdir -p $app/Contents/MacOS $app/Contents/Resources
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 sed "s/@VERSION@/$version/" assets/Info.plist > $app/Contents/Info.plist
-cp "${CARGO_TARGET_DIR:-target}/$target/release/kargah" $app/Contents/MacOS/kargah
+cp "${CARGO_TARGET_DIR:-target}/$target/release/phoenix" $app/Contents/MacOS/phoenix
 cp assets/AppIcon.icns $app/Contents/Resources/
 tools/build-packs $app/Contents/Resources/packs --macos
 gzip -9 $app/Contents/Resources/packs/*/grammar.dylib
 if [ "$(uname)" = Darwin ]; then
-  codesign --force --deep --options runtime --entitlements assets/entitlements.plist --sign "${KARGAH_SIGN:--}" $app
-  ditto -c -k --keepParent $app dist/Kargah.zip
+  codesign --force --deep --options runtime --entitlements assets/entitlements.plist --sign "${PHOENIX_SIGN:--}" $app
+  ditto -c -k --keepParent $app dist/Phoenix.zip
 else
   "${RCODESIGN:-rcodesign}" sign $app
-  (cd dist && zip -qry Kargah.zip Kargah.app)
+  (cd dist && zip -qry Phoenix.zip Phoenix.app)
 fi
-du -sh $app dist/Kargah.zip
+du -sh $app dist/Phoenix.zip

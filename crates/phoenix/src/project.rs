@@ -1,0 +1,825 @@
+//! The open project: its files, index, language servers, git state, breakpoints and run configurations.
+//! Panels read it and subscribe to `ProjectEvent`; none of them talk to the engine on their own.
+use crate::buffer::{Buffer, BufferEvent};
+use crate::settings::Settings;
+use crate::ui::ask;
+use gpui::*;
+use phoenix_core::dap::{self, Breakpoints, Frame};
+use phoenix_core::git::{Repo, Status as GitStatus};
+use phoenix_core::index::{self, Ignored, Index};
+use phoenix_core::lsp::{self, Diagnostic, Document, Location, Position, Server, Servers, Severity, WorkspaceEdit};
+use phoenix_core::pack::Registry;
+use phoenix_core::run::{self, Config};
+use parking_lot_shim::Shared;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// State the MCP server reads from other threads.
+mod parking_lot_shim {
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone, Default)]
+    pub struct Shared(pub Arc<Mutex<Inner>>);
+    #[derive(Default)]
+    pub struct Inner {
+        pub unsaved: std::collections::HashMap<String, String>,
+        pub problems: Vec<(String, String)>,
+        pub focus: Option<String>,
+    }
+}
+
+pub enum ProjectEvent {
+    Files,
+    Git,
+    Problems,
+    Servers,
+    Runs,
+    Debug,
+    /// Text from the debugged program.
+    DebugOutput(String),
+    Error(String),
+    Notice(String),
+    /// The debugger stopped here.
+    Paused(PathBuf, u32),
+}
+
+pub struct DebugState {
+    pub session: Arc<dap::Session>,
+    pub name: String,
+    pub thread: i64,
+    /// None while running.
+    pub paused: Option<String>,
+    pub frames: Vec<Frame>,
+    pub frame: usize,
+}
+
+pub struct Project {
+    pub root: Option<PathBuf>,
+    pub packs: Arc<Registry>,
+    pub index: Option<Arc<Index>>,
+    pub servers: Arc<Servers>,
+    pub repo: Option<Repo>,
+    pub git: GitStatus,
+    ignored: Option<Arc<Ignored>>,
+    buffers: HashMap<PathBuf, WeakEntity<Buffer>>,
+    pub diagnostics: BTreeMap<PathBuf, Vec<Diagnostic>>,
+    pub breakpoints: Breakpoints,
+    pub runs: Vec<Config>,
+    pub run: Option<Config>,
+    pub debug: Option<DebugState>,
+    pub server_status: HashMap<String, lsp::Status>,
+    pub indexing: Option<(usize, usize)>,
+    /// Phoenix's own memory and each helper's, refreshed every few seconds.
+    pub memory: u64,
+    pub engines: Vec<(String, lsp::Status, u64)>,
+    pub agent_pid: Option<u32>,
+    shared: Shared,
+    git_refresh: Task<()>,
+    socket: Option<PathBuf>,
+    _watcher: Option<notify::RecommendedWatcher>,
+    _tasks: Vec<Task<()>>,
+}
+
+impl EventEmitter<ProjectEvent> for Project {}
+
+struct AppHost {
+    index: Arc<Index>,
+    servers: Arc<Servers>,
+    shared: Shared,
+}
+
+impl phoenix_core::mcp::Host for AppHost {
+    fn index(&self) -> &Arc<Index> {
+        &self.index
+    }
+    fn unsaved(&self) -> HashMap<String, String> {
+        self.shared.0.lock().unwrap().unsaved.clone()
+    }
+    fn problems(&self, path: Option<&str>) -> Option<Vec<String>> {
+        let shared = self.shared.0.lock().unwrap();
+        Some(shared.problems.iter().filter(|(p, _)| path.is_none_or(|want| want == p)).map(|(_, text)| text.clone()).collect())
+    }
+    fn usages(&self, path: &str, line: u32, symbol: &str) -> Option<anyhow::Result<Vec<(String, u32, String)>>> {
+        let full = self.index.root.join(path);
+        let find = || -> anyhow::Result<Vec<(String, u32, String)>> {
+            let text = match self.unsaved().get(path) {
+                Some(text) => text.clone(),
+                None => std::fs::read_to_string(&full)?,
+            };
+            let column = text.lines().nth(line as usize).and_then(|l| l.find(symbol)).ok_or_else(|| anyhow::anyhow!("{symbol} is not on that line"))?;
+            let server = self.servers.server(&full)?;
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let document = Document { path: full.clone(), version: -1, text: text.into() };
+            server.locate("textDocument/references", self.servers.language_id(&full), document, Position { line, column: column as u32 }, move |r| {
+                let _ = sender.send(r);
+            });
+            let locations = receiver.recv_timeout(Duration::from_secs(60))??;
+            Ok(locations
+                .into_iter()
+                .filter_map(|l| {
+                    let relative = l.path.strip_prefix(&self.index.root).ok()?.to_string_lossy().to_string();
+                    let text = std::fs::read_to_string(&l.path).ok()?;
+                    Some((relative, l.start.line, text.lines().nth(l.start.line as usize)?.to_string()))
+                })
+                .collect())
+        };
+        Some(find())
+    }
+    fn focus(&self) -> Option<String> {
+        self.shared.0.lock().unwrap().focus.clone()
+    }
+}
+
+impl Project {
+    /// `root` is None for quick look: single files, no index and no servers unless asked.
+    pub fn new(root: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let packs = Registry::open();
+        let root = root.map(|r| r.canonicalize().unwrap_or(r));
+        let (sender, mut events) = futures::channel::mpsc::unbounded::<lsp::Event>();
+        let servers = Servers::new(root.as_deref().unwrap_or(Path::new("/")), packs.clone(), move |event| {
+            let _ = sender.unbounded_send(event);
+        });
+        *servers.idle_after.lock() = Duration::from_secs(Settings::of(cx).idle_minutes.max(1) * 60);
+        let mut tasks = vec![cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(event) = events.next().await {
+                if this.update(cx, |this: &mut Self, cx| this.on_server_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        })];
+        tasks.push(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(servers) = this.update(cx, |this: &mut Self, _| this.servers.clone()) else { break };
+                let (memory, engines) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        servers.sleep_idle();
+                        (phoenix_core::usage::own_memory(), servers.overview())
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    let agent = this.agent_pid.and_then(phoenix_core::usage::memory);
+                    let mut engines = engines;
+                    if let Some(bytes) = agent {
+                        engines.push(("Agent".into(), lsp::Status::Ready, bytes));
+                    }
+                    if let Some(debug) = &this.debug {
+                        engines.push(("Debugger".into(), lsp::Status::Ready, phoenix_core::usage::memory(debug.session.pid).unwrap_or(0)));
+                    }
+                    let shown = |bytes: u64| bytes >> 20;
+                    if shown(this.memory) != shown(memory) || this.engines != engines {
+                        (this.memory, this.engines) = (memory, engines);
+                        cx.notify();
+                    }
+                });
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+            }
+        }));
+        let mut project = Self {
+            packs: packs.clone(),
+            index: None,
+            servers,
+            repo: None,
+            git: GitStatus::default(),
+            ignored: None,
+            buffers: HashMap::new(),
+            diagnostics: BTreeMap::new(),
+            breakpoints: Breakpoints::new(),
+            runs: Vec::new(),
+            run: None,
+            debug: None,
+            server_status: HashMap::new(),
+            indexing: None,
+            memory: 0,
+            engines: Vec::new(),
+            agent_pid: None,
+            shared: Shared::default(),
+            git_refresh: Task::ready(()),
+            socket: None,
+            _watcher: None,
+            _tasks: tasks,
+            root: root.clone(),
+        };
+        if let Some(root) = root {
+            crate::settings::remember_project(&root);
+            project.ignored = Some(Arc::new(Ignored::new(&root)));
+            project.open_index(root, cx);
+        }
+        project
+    }
+
+    fn open_index(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let index = Index::open(&root, self.packs.clone());
+        self.index = Some(index.clone());
+        let host = Arc::new(AppHost { index: index.clone(), servers: self.servers.clone(), shared: self.shared.clone() });
+        self.socket = phoenix_core::mcp::listen(&index.root, host).map_err(|e| log::warn!("mcp: {e:#}")).ok();
+        // File changes, batched by the engine.
+        let (sender, mut changes) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
+        self._watcher = index::watch(&index.root, move |paths| {
+            let _ = sender.unbounded_send(paths);
+        })
+        .map_err(|e| log::warn!("watching files: {e:#}"))
+        .ok();
+        let watched = index.clone();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(paths) = changes.next().await {
+                let ignored = this.update(cx, |this: &mut Self, _| this.ignored.clone()).ok().flatten();
+                let index = watched.clone();
+                let relevant = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let files: Vec<PathBuf> =
+                            paths.into_iter().filter(|p| ignored.as_ref().is_none_or(|i| !i.matches(p, p.is_dir()))).collect();
+                        // New folders arrive as one event; compare everything then.
+                        let result = if files.iter().any(|p| p.is_dir()) || files.len() > 300 {
+                            index.refresh().map(|_| ())
+                        } else {
+                            index.update(&files).map(|_| ())
+                        };
+                        if let Err(error) = result {
+                            log::warn!("index: {error:#}");
+                        }
+                        files
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    for path in &relevant {
+                        if let Some(buffer) = this.buffers.get(path).and_then(|b| b.upgrade()) {
+                            buffer.update(cx, |b, cx| b.check_disk(cx));
+                        }
+                    }
+                    this.refresh_git(cx);
+                    cx.emit(ProjectEvent::Files);
+                });
+            }
+        }));
+        let repo_root = root;
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let repo = cx.background_executor().spawn(async move { Repo::find(&repo_root) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.repo = repo;
+                this.refresh_git(cx);
+            });
+        }));
+        self.catch_up(cx);
+    }
+
+    /// Brings the index up to date in the background, reporting progress.
+    pub fn catch_up(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.index.clone() else { return };
+        let packs = self.packs.clone();
+        let progress = index.clone();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let work = cx.background_executor().spawn(async move {
+                index::background_priority();
+                let result = index.refresh();
+                let runs = run::discover(&index, &packs);
+                index::release_memory();
+                (result, runs)
+            });
+            let ticker = this.update(cx, |_, cx| {
+                cx.spawn(async move |this: WeakEntity<Self>, cx| {
+                    use std::sync::atomic::Ordering;
+                    loop {
+                        cx.background_executor().timer(Duration::from_millis(120)).await;
+                        let (pending, total) = (progress.pending.load(Ordering::Acquire), progress.total.load(Ordering::Acquire));
+                        let _ = this.update(cx, |this, cx| {
+                            this.indexing = (total > 200).then_some((total - pending.min(total), total));
+                            cx.notify();
+                        });
+                    }
+                })
+            });
+            let (result, runs) = work.await;
+            drop(ticker);
+            let _ = this.update(cx, |this, cx| {
+                this.indexing = None;
+                if let Err(error) = result {
+                    cx.emit(ProjectEvent::Error(format!("Indexing failed: {error:#}")));
+                }
+                if this.run.is_none() {
+                    this.run = runs.first().cloned();
+                }
+                this.runs = runs;
+                cx.emit(ProjectEvent::Files);
+                cx.emit(ProjectEvent::Runs);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// After packs were installed or removed.
+    pub fn packs_changed(&mut self, cx: &mut Context<Self>) {
+        self.servers.retry();
+        if let Some(root) = self.root.clone() {
+            if let Some(index) = self.index.take() {
+                index.stop();
+            }
+            self.open_index(root, cx);
+        }
+        cx.emit(ProjectEvent::Files);
+        cx.notify();
+    }
+
+    pub fn close(&mut self) {
+        self.servers.stop_all();
+        if let Some(index) = &self.index {
+            index.stop();
+        }
+        if let Some(debug) = self.debug.take() {
+            debug.session.stop();
+        }
+        if let Some(socket) = self.socket.take() {
+            let _ = std::fs::remove_file(socket);
+        }
+    }
+
+    pub fn relative(&self, path: &Path) -> String {
+        let root = self.root.as_deref();
+        let short = root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);
+        short.to_string_lossy().to_string()
+    }
+
+    pub fn is_ignored(&self, path: &Path, is_dir: bool) -> bool {
+        self.ignored.as_ref().is_some_and(|i| i.matches(path, is_dir))
+    }
+
+    // ---------------------------------------------------------------- files
+
+    pub fn open_buffer(&mut self, path: &Path, cx: &mut Context<Self>) -> anyhow::Result<Entity<Buffer>> {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if let Some(buffer) = self.buffers.get(&path).and_then(|b| b.upgrade()) {
+            return Ok(buffer);
+        }
+        let mut loaded = None;
+        let packs = self.packs.clone();
+        let buffer = cx.new(|cx| match Buffer::load(&path, &packs, cx) {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                loaded = Some(error);
+                Buffer::plain("", cx)
+            }
+        });
+        if let Some(error) = loaded {
+            return Err(error);
+        }
+        if let Some(items) = self.diagnostics.get(&path).cloned() {
+            buffer.update(cx, |b, cx| b.set_diagnostics(items, cx));
+        }
+        cx.subscribe(&buffer, Self::on_buffer_event).detach();
+        let closed = path.clone();
+        cx.observe_release(&buffer, move |this, _, _| {
+            this.buffers.remove(&closed);
+            this.shared.0.lock().unwrap().unsaved.remove(&this.relative(&closed));
+            if this.servers.is_running(&closed)
+                && let Ok(server) = this.servers.server(&closed)
+            {
+                server.close(closed.clone());
+            }
+        })
+        .detach();
+        self.buffers.insert(path.clone(), buffer.downgrade());
+        self.load_head(&path, cx);
+        if Settings::of(cx).language_servers == "always" && self.root.is_some() {
+            self.session(&buffer, true, cx);
+        } else if self.servers.is_running(&path) {
+            self.session(&buffer, false, cx);
+        }
+        Ok(buffer)
+    }
+
+    pub fn buffer(&self, path: &Path) -> Option<Entity<Buffer>> {
+        self.buffers.get(path)?.upgrade()
+    }
+
+    pub fn dirty_buffers(&self, cx: &App) -> Vec<Entity<Buffer>> {
+        self.buffers.values().filter_map(|b| b.upgrade()).filter(|b| b.read(cx).is_dirty()).collect()
+    }
+
+    fn load_head(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let (Some(repo), Some(buffer)) = (self.repo.clone(), self.buffer(path)) else { return };
+        let (path, buffer) = (path.to_path_buf(), buffer.downgrade());
+        cx.spawn(async move |_, cx| {
+            let head = cx.background_executor().spawn(async move { repo.head_text(&path) }).await;
+            let _ = buffer.update(cx, |b, cx| b.set_head(head, cx));
+        })
+        .detach();
+    }
+
+    fn on_buffer_event(&mut self, buffer: Entity<Buffer>, event: &BufferEvent, cx: &mut Context<Self>) {
+        let Some(path) = buffer.read(cx).path.clone() else { return };
+        let relative = self.relative(&path);
+        match event {
+            BufferEvent::Edited(_) => {
+                let text = buffer.read(cx).is_dirty().then(|| buffer.read(cx).text().to_string());
+                {
+                    let mut shared = self.shared.0.lock().unwrap();
+                    match text {
+                        Some(text) => shared.unsaved.insert(relative, text),
+                        None => shared.unsaved.remove(&relative),
+                    };
+                }
+                // The first edit is the moment language support earns its memory.
+                self.session(&buffer, true, cx);
+                cx.notify();
+            }
+            BufferEvent::Saved => {
+                self.shared.0.lock().unwrap().unsaved.remove(&relative);
+                if self.servers.is_running(&path)
+                    && let Ok(server) = self.servers.server(&path)
+                {
+                    server.saved(path.clone());
+                }
+                if let Some(index) = self.index.clone() {
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _ = index.update(&[path]);
+                        })
+                        .detach();
+                }
+                self.refresh_git(cx);
+            }
+            BufferEvent::Refreshed => {}
+        }
+    }
+
+    pub fn set_focus(&self, description: Option<String>) {
+        self.shared.0.lock().unwrap().focus = description;
+    }
+
+    pub fn unsaved(&self) -> HashMap<String, String> {
+        self.shared.0.lock().unwrap().unsaved.clone()
+    }
+
+    /// Saves, tidying first when the settings ask for it.
+    pub fn save(&mut self, buffer: Entity<Buffer>, cx: &mut Context<Self>) -> Task<()> {
+        let format = Settings::of(cx).format_on_save && self.server_running(&buffer, cx);
+        let session = if format { self.session(&buffer, false, cx) } else { None };
+        cx.spawn(async move |this, cx| {
+            if let Some((server, language, document)) = session
+                && server.supports("documentFormattingProvider")
+            {
+                let (tab, hard) = buffer.read_with(cx, |b, _| b.manifest.as_ref().map_or((4, false), |m| (m.indent, m.hard_tabs)));
+                let version = document.version;
+                let answer = ask(|reply| server.format(language, document, tab, hard, reply));
+                let timeout = cx.background_executor().timer(Duration::from_millis(1500));
+                if let futures::future::Either::Left((Ok(Ok(edits)), _)) = futures::future::select(answer, Box::pin(timeout)).await {
+                    buffer.update(cx, |b, cx| {
+                        if b.version == version && !edits.is_empty() {
+                            let edits = edits.iter().map(|e| (b.offset(e.start)..b.offset(e.end), e.text.clone())).collect();
+                            b.edit(edits, &[], false, cx);
+                        }
+                    });
+                }
+            }
+            let result = buffer.update(cx, |b, cx| b.save(cx));
+            if let Err(error) = result {
+                let _ = this.update(cx, |_, cx| cx.emit(ProjectEvent::Error(format!("Could not save: {error:#}"))));
+            }
+        })
+    }
+
+    /// Writes text into a file through its buffer, so it can be undone, and saves it.
+    pub fn write_file(&mut self, path: &Path, text: &str, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        if !path.exists() {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, text)?;
+            return Ok(());
+        }
+        let buffer = self.open_buffer(path, cx)?;
+        buffer.update(cx, |b, cx| {
+            b.set_text(text, cx);
+            b.save(cx)
+        })
+    }
+
+    /// Applies edits across files. Open files change in their editors; the rest are written to disk.
+    pub fn apply_edit(&mut self, edit: WorkspaceEdit, cx: &mut Context<Self>) -> usize {
+        let mut files = 0;
+        for (path, edits) in edit.files {
+            if edits.is_empty() {
+                continue;
+            }
+            let was_open = self.buffer(&path).is_some();
+            match self.open_buffer(&path, cx) {
+                Ok(buffer) => {
+                    files += 1;
+                    let result = buffer.update(cx, |b, cx| {
+                        let edits = edits.iter().map(|e| (b.offset(e.start)..b.offset(e.end), e.text.clone())).collect();
+                        b.edit(edits, &[], false, cx);
+                        if was_open { Ok(()) } else { b.save(cx) }
+                    });
+                    if let Err(error) = result {
+                        cx.emit(ProjectEvent::Error(format!("{}: {error:#}", self.relative(&path))));
+                    }
+                }
+                Err(error) => cx.emit(ProjectEvent::Error(format!("{}: {error:#}", self.relative(&path)))),
+            }
+        }
+        files
+    }
+
+    // ---------------------------------------------------------------- language servers
+
+    pub fn server_running(&self, buffer: &Entity<Buffer>, cx: &App) -> bool {
+        buffer.read(cx).path.as_ref().is_some_and(|p| self.servers.is_running(p))
+    }
+
+    /// The server for a buffer with the buffer's current text. Starts it when `start` is set and the
+    /// settings allow it.
+    pub fn session(&mut self, buffer: &Entity<Buffer>, start: bool, cx: &mut Context<Self>) -> Option<(Arc<Server>, String, Document)> {
+        let path = buffer.read(cx).path.clone()?;
+        if Settings::of(cx).language_servers == "off" || self.root.is_none() || !self.servers.has_server(&path) {
+            return None;
+        }
+        if !start && !self.servers.is_running(&path) {
+            return None;
+        }
+        let server = self.servers.server(&path).ok()?;
+        let language = self.servers.language_id(&path);
+        let document = buffer.update(cx, |b, _| b.document())?;
+        server.sync(language.clone(), document.clone());
+        Some((server, language, document))
+    }
+
+    fn on_server_event(&mut self, event: lsp::Event, cx: &mut Context<Self>) {
+        match event {
+            lsp::Event::Diagnostics { path, items } => {
+                if let Some(buffer) = self.buffer(&path) {
+                    buffer.update(cx, |b, cx| b.set_diagnostics(items.clone(), cx));
+                }
+                if items.is_empty() {
+                    self.diagnostics.remove(&path);
+                } else {
+                    self.diagnostics.insert(path, items);
+                }
+                let lines = self
+                    .diagnostics
+                    .iter()
+                    .flat_map(|(path, items)| {
+                        let path = self.relative(path);
+                        items.iter().filter(|d| d.severity <= Severity::Warning).map(move |d| {
+                            let level = if d.severity == Severity::Error { "error" } else { "warning" };
+                            (path.clone(), format!("{path}:{}: {level}: {}", d.start.line + 1, d.message))
+                        })
+                    })
+                    .collect();
+                self.shared.0.lock().unwrap().problems = lines;
+                cx.emit(ProjectEvent::Problems);
+            }
+            lsp::Event::Status { server, status } => {
+                if status == lsp::Status::Ready {
+                    // Open files get their problems and hints without waiting for an edit.
+                    let open: Vec<_> = self.buffers.values().filter_map(|b| b.upgrade()).collect();
+                    for buffer in open {
+                        self.session(&buffer, false, cx);
+                    }
+                }
+                if let lsp::Status::Failed(reason) = &status {
+                    cx.emit(ProjectEvent::Error(format!("{server}: {reason}")));
+                }
+                self.server_status.insert(server, status);
+                cx.emit(ProjectEvent::Servers);
+            }
+            lsp::Event::Apply(edit) => {
+                self.apply_edit(edit, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Definition, implementation or usages: from the server when it can answer, else from the index.
+    pub fn locate(&mut self, method: &'static str, buffer: &Entity<Buffer>, at: usize, cx: &mut Context<Self>) -> Task<Vec<Location>> {
+        let position = buffer.read(cx).position(at);
+        let word = {
+            let b = buffer.read(cx);
+            b.text()[b.word_at(at)].to_string()
+        };
+        let index = self.index.clone();
+        let unsaved = self.unsaved();
+        let session = self.session(buffer, true, cx);
+        cx.spawn(async move |_, cx| {
+            if let Some((server, language, document)) = session {
+                let origin = document.path.clone();
+                let answer = ask(|reply| server.locate(method, language, document, position, reply));
+                // Usages may take a while in a cold project; a jump should not.
+                let patience = if method.ends_with("definition") { 2500 } else { 60_000 };
+                let timeout = cx.background_executor().timer(Duration::from_millis(patience));
+                if let futures::future::Either::Left((Ok(Ok(found)), _)) = futures::future::select(answer, Box::pin(timeout)).await {
+                    let own_line = |l: &Location| l.path == origin && l.start <= position && position <= l.end;
+                    if !found.is_empty() && !(method.ends_with("definition") && found.len() == 1 && own_line(&found[0]) && word.is_empty()) {
+                        return found;
+                    }
+                }
+            }
+            let Some(index) = index.filter(|_| !word.is_empty()) else { return Vec::new() };
+            cx.background_executor()
+                .spawn(async move {
+                    if method.ends_with("references") {
+                        let query = index::TextQuery { pattern: word, case_sensitive: true, whole_word: true, ..Default::default() };
+                        let hits = index.search(&query, &unsaved, 2000, &Default::default()).map(|r| r.0).unwrap_or_default();
+                        return hits
+                            .into_iter()
+                            .map(|h| Location {
+                                path: index.root.join(&h.path),
+                                start: Position { line: h.line, column: h.range.start as u32 },
+                                end: Position { line: h.line, column: h.range.end as u32 },
+                            })
+                            .collect();
+                    }
+                    index
+                        .declarations(&word)
+                        .into_iter()
+                        .map(|h| Location {
+                            path: index.root.join(&h.path),
+                            start: Position { line: h.line, column: h.column },
+                            end: Position { line: h.line, column: h.column + h.name.len() as u32 },
+                        })
+                        .collect()
+                })
+                .await
+        })
+    }
+
+    // ---------------------------------------------------------------- git
+
+    pub fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else { return };
+        self.git_refresh = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(80)).await;
+            let status = cx.background_executor().spawn(async move { repo.status() }).await;
+            let _ = this.update(cx, |this, cx| {
+                match status {
+                    Ok(status) => {
+                        let moved = status.branch != this.git.branch;
+                        if status != this.git {
+                            this.git = status;
+                            cx.emit(ProjectEvent::Git);
+                            cx.notify();
+                        }
+                        let open: Vec<PathBuf> = this.buffers.keys().cloned().collect();
+                        for path in open {
+                            this.load_head(&path, cx);
+                        }
+                        if moved {
+                            cx.emit(ProjectEvent::Files);
+                        }
+                    }
+                    Err(error) => log::warn!("git status: {error:#}"),
+                }
+            });
+        });
+    }
+
+    /// Runs a git command off the main thread, then refreshes. Failures are shown to the user.
+    pub fn git_command(&mut self, done: String, work: impl FnOnce(&Repo) -> anyhow::Result<()> + Send + 'static, cx: &mut Context<Self>) -> Task<bool> {
+        let Some(repo) = self.repo.clone() else { return Task::ready(false) };
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { work(&repo) }).await;
+            let ok = result.is_ok();
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => cx.emit(ProjectEvent::Notice(done)),
+                    Err(error) => cx.emit(ProjectEvent::Error(format!("{error:#}"))),
+                }
+                this.refresh_git(cx);
+            });
+            ok
+        })
+    }
+
+    // ---------------------------------------------------------------- debugging
+
+    pub fn breakpoints_in(&self, path: &Path) -> BTreeMap<u32, Option<String>> {
+        self.breakpoints.get(path).cloned().unwrap_or_default()
+    }
+
+    pub fn toggle_breakpoint(&mut self, path: &Path, line: u32, cx: &mut Context<Self>) {
+        let lines = self.breakpoints.entry(path.to_path_buf()).or_default();
+        if lines.remove(&line).is_none() {
+            lines.insert(line, None);
+        }
+        if lines.is_empty() {
+            self.breakpoints.remove(path);
+        }
+        if let Some(debug) = &self.debug {
+            debug.session.set_breakpoints(self.breakpoints.clone());
+        }
+        cx.emit(ProjectEvent::Debug);
+        cx.notify();
+    }
+
+    pub fn can_debug(&self, config: &Config) -> bool {
+        self.packs.manifest(&config.pack).and_then(|m| m.debugger.clone()).is_some_and(|d| d.launch.contains_key(&config.kind))
+    }
+
+    pub fn start_debugging(&mut self, config: Config, cx: &mut Context<Self>) {
+        self.stop_debugging(cx);
+        let Some(debugger) = self.packs.manifest(&config.pack).and_then(|m| m.debugger.clone()) else { return };
+        let Some(template) = debugger.launch.get(&config.kind).cloned() else {
+            return cx.emit(ProjectEvent::Error(format!("{} cannot be debugged yet", config.name)));
+        };
+        if phoenix_core::paths::which(&debugger.tool.command).is_none() {
+            let hint = debugger.tool.install.map(|i| format!(" Install it with: {i}")).unwrap_or_default();
+            return cx.emit(ProjectEvent::Error(format!("{} is not installed.{hint}", debugger.tool.command)));
+        }
+        let arguments = dap::launch_arguments(&template, &config.cwd, config.file.as_deref(), &config.symbol);
+        let (sender, mut events) = futures::channel::mpsc::unbounded();
+        let (cwd, breakpoints) = (config.cwd.clone(), self.breakpoints.clone());
+        let start = cx.background_executor().spawn(async move {
+            dap::Session::start(&debugger, arguments, &cwd, breakpoints, move |event| {
+                let _ = sender.unbounded_send(event);
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            match start.await {
+                Ok(session) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.debug = Some(DebugState { session, name: config.name, thread: 1, paused: None, frames: Vec::new(), frame: 0 });
+                        cx.emit(ProjectEvent::Debug);
+                        cx.notify();
+                    });
+                }
+                Err(error) => {
+                    let _ = this.update(cx, |_, cx| cx.emit(ProjectEvent::Error(format!("Debugger: {error:#}"))));
+                    return;
+                }
+            }
+            while let Some(event) = events.next().await {
+                if this.update(cx, |this, cx| this.on_debug_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn on_debug_event(&mut self, event: dap::Event, cx: &mut Context<Self>) {
+        match event {
+            dap::Event::Output { text, .. } => return cx.emit(ProjectEvent::DebugOutput(text)),
+            dap::Event::Running => {
+                if let Some(debug) = &mut self.debug {
+                    debug.paused = None;
+                    debug.frames.clear();
+                }
+            }
+            dap::Event::Stopped { reason, thread, frames } => {
+                if let Some(debug) = &mut self.debug {
+                    // Start at the first frame inside the project, not in a runtime function.
+                    let root = self.root.as_deref();
+                    let inside = |f: &Frame| f.path.as_ref().is_some_and(|p| root.is_some_and(|r| p.starts_with(r)));
+                    let frame = frames.iter().position(inside).unwrap_or(0);
+                    if let Some(at) = frames.get(frame)
+                        && let Some(path) = &at.path
+                    {
+                        cx.emit(ProjectEvent::Paused(path.clone(), at.line));
+                    }
+                    (debug.paused, debug.thread, debug.frames, debug.frame) = (Some(reason), thread, frames, frame);
+                }
+            }
+            dap::Event::Verified { .. } => {}
+            dap::Event::Finished { message } => {
+                self.debug = None;
+                match message {
+                    Some(message) => cx.emit(ProjectEvent::Error(format!("Debugger: {message}"))),
+                    None => cx.emit(ProjectEvent::DebugOutput("\nProcess finished\n".into())),
+                }
+            }
+        }
+        cx.emit(ProjectEvent::Debug);
+        cx.notify();
+    }
+
+    pub fn select_frame(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(debug) = &mut self.debug
+            && let Some(frame) = debug.frames.get(index)
+        {
+            debug.frame = index;
+            if let Some(path) = &frame.path {
+                cx.emit(ProjectEvent::Paused(path.clone(), frame.line));
+            }
+            cx.emit(ProjectEvent::Debug);
+            cx.notify();
+        }
+    }
+
+    pub fn debug_step(&mut self, command: &'static str, cx: &mut Context<Self>) {
+        if let Some(debug) = &self.debug {
+            debug.session.step(command, debug.thread);
+        }
+        cx.notify();
+    }
+
+    pub fn stop_debugging(&mut self, cx: &mut Context<Self>) {
+        if let Some(debug) = &self.debug {
+            debug.session.stop();
+        }
+        cx.notify();
+    }
+}
