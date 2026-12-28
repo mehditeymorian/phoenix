@@ -1,6 +1,7 @@
 //! The window: editors in the middle, tool windows around them, popups above.
 //! `navigate` holds the commands, `view` draws.
 mod git;
+pub mod layout;
 mod navigate;
 mod view;
 
@@ -8,9 +9,11 @@ use crate::agent::AgentPanel;
 use crate::dialogs::{FindBar, FindBarClosed, FindDialog, FindEvent, Page, SettingsEvent, SettingsView};
 use crate::diff::{DiffEvent, DiffView};
 use crate::editor::{Editor, EditorEvent, Mode};
+use self::layout::{Node, Place, SavedPane, SavedTab, Session, Tools};
 use crate::log_panel::LogPanel;
 use crate::panels::*;
 use crate::picker::{Dismissed, Picker, Source};
+use crate::preview::{Picture, Preview, Shown};
 use crate::project::{Project, ProjectEvent};
 use crate::terminal::{Terminal, TerminalEvent};
 use crate::tree::Tree;
@@ -20,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
     Project,
     Commit,
@@ -34,19 +37,14 @@ pub enum Tool {
     Terminal,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Dock {
-    Left,
-    Right,
-    Bottom,
-}
-
 impl Tool {
-    pub fn dock(self) -> Dock {
+    /// Where a tool is until the user moves it.
+    pub fn home(self) -> Place {
         match self {
-            Tool::Project | Tool::Commit | Tool::Structure => Dock::Left,
-            Tool::Agent => Dock::Right,
-            _ => Dock::Bottom,
+            Tool::Project | Tool::Commit => Place::LeftTop,
+            Tool::Structure => Place::LeftBottom,
+            Tool::Agent => Place::RightTop,
+            _ => Place::BottomLeft,
         }
     }
 }
@@ -133,12 +131,11 @@ pub struct Workspace {
     pub project: Entity<Project>,
     pub panes: Vec<Pane>,
     pub pane: usize,
-    left: Option<Tool>,
-    right: Option<Tool>,
-    bottom: Option<Tool>,
-    left_width: f32,
-    right_width: f32,
-    bottom_height: f32,
+    grid: Node,
+    pub tools: Tools,
+    /// Set in the first window of a project, which owns the session file.
+    session: Option<PathBuf>,
+    session_timer: Task<()>,
     tree: Entity<Tree>,
     commit: Entity<CommitPanel>,
     structure: Entity<StructurePanel>,
@@ -159,6 +156,8 @@ pub struct Workspace {
     history: Vec<(PathBuf, Position)>,
     history_at: usize,
     pub recent: Vec<PathBuf>,
+    /// Documents that have been shown, by the editor they belong to.
+    previews: std::collections::HashMap<EntityId, Entity<Preview>>,
     closed: Vec<PathBuf>,
     shift_down: Option<Instant>,
     shift_tap: Option<Instant>,
@@ -174,19 +173,49 @@ impl Focusable for Workspace {
 
 impl Workspace {
     pub fn new(root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let has_root = root.is_some();
+        let session = root.as_ref().map(|r| phoenix_core::paths::project_cache(&r.canonicalize().unwrap_or_else(|_| r.clone())).join("session.json"));
         let project = cx.new(|cx| Project::new(root, cx));
+        let mut this = Self::over(project, window, cx);
+        this.session = session;
+        this
+    }
+
+    /// A window over a project that may already be open in another one. Both are complete.
+    pub fn over(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let has_root = project.read(cx).root.is_some();
+        let id = cx.entity_id();
+        project.update(cx, |p, _| {
+            p.windows += 1;
+            p.front = Some(id);
+        });
         let weak = cx.entity().downgrade();
         cx.subscribe_in(&project, window, Self::on_project_event).detach();
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |this, window, cx| {
             // Leaving the app saves, as the IDE this is modelled on does.
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                let id = cx.entity_id();
+                this.project.update(cx, |p, _| p.front = Some(id));
+            } else {
                 this.save_everything(cx);
+                this.save_session(cx);
             }
         })
         .detach();
-        cx.on_release(|this, cx| this.project.update(cx, |p, _| p.close())).detach();
+        cx.on_release(|this, cx| {
+            this.write_session(cx);
+            this.project.update(cx, |p, _| {
+                p.windows -= 1;
+                if p.windows == 0 {
+                    p.close();
+                }
+            });
+        })
+        .detach();
+        let mut tools = Tools::default();
+        if has_root {
+            tools.show(Tool::Project);
+        }
         Self {
             tree: cx.new(|cx| Tree::new(project.clone(), weak.clone(), cx)),
             commit: cx.new(|cx| CommitPanel::new(project.clone(), weak.clone(), window, cx)),
@@ -199,12 +228,10 @@ impl Workspace {
             project,
             panes: vec![Pane::default()],
             pane: 0,
-            left: has_root.then_some(Tool::Project),
-            right: None,
-            bottom: None,
-            left_width: 270.,
-            right_width: 380.,
-            bottom_height: 270.,
+            grid: Node::Pane(0),
+            tools,
+            session: None,
+            session_timer: Task::ready(()),
             terminals: Vec::new(),
             terminal: 0,
             runs: Vec::new(),
@@ -216,6 +243,7 @@ impl Workspace {
             history: Vec::new(),
             history_at: 0,
             recent: Vec::new(),
+            previews: Default::default(),
             closed: Vec::new(),
             shift_down: None,
             shift_tap: None,
@@ -225,7 +253,10 @@ impl Workspace {
     }
 
     fn on_project_event(&mut self, _: &Entity<Project>, event: &ProjectEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // With two windows on a project, the one in use answers.
+        let front = self.project.read(cx).front == Some(cx.entity_id());
         match event {
+            ProjectEvent::Error(_) | ProjectEvent::Notice(_) | ProjectEvent::Paused(..) | ProjectEvent::Conflicts if !front => {}
             ProjectEvent::Error(text) => self.show_toast(text.clone(), true, cx),
             ProjectEvent::Notice(text) => self.show_toast(text.clone(), false, cx),
             ProjectEvent::Paused(path, line) => {
@@ -308,6 +339,9 @@ impl Workspace {
 
     pub fn open_path(&mut self, path: &Path, at: Option<Position>, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.remember(cx);
+        if crate::preview::is_picture(path) {
+            return self.open_picture(path, window, cx);
+        }
         if let Some(editor) = self.show_file(path, preview, window, cx) {
             if let Some(at) = at {
                 editor.update(cx, |e, cx| e.go_to(at, cx));
@@ -318,8 +352,41 @@ impl Workspace {
         }
     }
 
+    fn open_picture(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| Picture::new(path.to_path_buf(), cx));
+        let focus = view.read(cx).focus.clone();
+        let title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        self.open_view(ViewTab { key: format!("picture:{}", path.display()), title: title.into(), icon: "file", path: Some(path.to_path_buf()), view: view.into(), focus }, window, cx);
+    }
+
+    /// Shows the source, the document, or both side by side.
+    pub fn show_as(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor() else { return };
+        if !self.active_path(cx).is_some_and(|p| crate::preview::has_preview(&p)) {
+            return self.show_toast("This kind of file has no preview".into(), false, cx);
+        }
+        let id = editor.entity_id();
+        if let Some(preview) = self.previews.get(&id) {
+            return preview.update(cx, |p, cx| {
+                p.shown = shown;
+                cx.notify();
+            });
+        }
+        let (project, weak) = (self.project.clone(), cx.entity().downgrade());
+        let preview = cx.new(|cx| Preview::new(&editor, project, weak, shown, cx));
+        cx.observe_release(&editor, move |this, _, _| {
+            this.previews.remove(&id);
+        })
+        .detach();
+        self.previews.insert(id, preview);
+        cx.notify();
+    }
+
     /// Shows a file without taking the keyboard, for walking the project tree.
     pub fn preview_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::preview::is_picture(path) {
+            return self.open_picture(path, window, cx);
+        }
         self.show_file(path, true, window, cx);
     }
 
@@ -414,6 +481,7 @@ impl Workspace {
             Some(if selection.is_empty() { place } else { format!("{place}\nSelected:\n{selection}") })
         });
         self.project.read(cx).set_focus(text);
+        self.save_session(cx);
         self.structure.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
@@ -445,8 +513,7 @@ impl Workspace {
         }
         p.find = None;
         if p.tabs.is_empty() && self.panes.len() > 1 {
-            self.panes.remove(pane);
-            self.pane = 0;
+            self.drop_pane(pane);
         }
         let focus = self.active_tab().map(|t| t.focus(cx)).unwrap_or(self.focus.clone());
         window.focus(&focus, cx);
@@ -500,6 +567,173 @@ impl Workspace {
                 self.project.update(cx, |p, cx| p.save(buffer, cx)).detach();
             }
         }
+    }
+
+    // ---------------------------------------------------------------- splits and sessions
+
+    fn drop_pane(&mut self, pane: usize) {
+        self.panes.remove(pane);
+        self.grid.remove(pane);
+        self.pane = if self.pane > pane { self.pane - 1 } else { self.pane.min(self.panes.len() - 1) };
+    }
+
+    /// Makes an empty pane beside another and returns its number.
+    fn add_pane(&mut self, beside: usize, down: bool, before: bool) -> usize {
+        let new = self.panes.len();
+        self.panes.push(Pane::default());
+        self.grid.split(beside, new, down, before);
+        new
+    }
+
+    /// Moves a tab to another pane, in front of the tab at `to` or last.
+    pub fn move_tab(&mut self, from: (usize, usize), pane: usize, to: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if from.1 >= self.panes[from.0].tabs.len() {
+            return;
+        }
+        let mut tab = self.panes[from.0].tabs.remove(from.1);
+        if let Tab::Editor { preview, .. } = &mut tab {
+            *preview = false;
+        }
+        let source = &mut self.panes[from.0];
+        source.active = source.active.min(source.tabs.len().saturating_sub(1));
+        source.find = None;
+        let target = &mut self.panes[pane];
+        let mut at = to.unwrap_or(target.tabs.len());
+        if from.0 == pane && from.1 < at {
+            at -= 1;
+        }
+        // The same file already open there: show that one.
+        let path = tab.path(cx);
+        let twin = matches!(tab, Tab::Editor { .. }).then(|| target.tabs.iter().position(|t| matches!(t, Tab::Editor { path: p, .. } if *p == path))).flatten();
+        let at = twin.unwrap_or_else(|| {
+            let at = at.min(target.tabs.len());
+            target.tabs.insert(at, tab);
+            at
+        });
+        let mut pane = pane;
+        if self.panes[from.0].tabs.is_empty() && from.0 != pane {
+            self.drop_pane(from.0);
+            pane -= (from.0 < pane) as usize;
+        }
+        self.select_tab(pane, at, window, cx);
+    }
+
+    pub fn split_with_tab(&mut self, from: (usize, usize), beside: usize, down: bool, before: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Splitting off the only tab of a pane beside itself would change nothing.
+        if from.0 == beside && self.panes[beside].tabs.len() < 2 {
+            return;
+        }
+        let new = self.add_pane(beside, down, before);
+        self.move_tab(from, new, None, window, cx);
+    }
+
+    /// Opens the current file a second time, beside or below.
+    pub fn split(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor() else { return };
+        let (Some(path), at) = (editor.read(cx).buffer.read(cx).path.clone(), editor.read(cx).position(cx)) else { return };
+        let new = self.add_pane(self.pane, down, false);
+        self.pane = new;
+        self.open_path(&path, Some(at), false, window, cx);
+    }
+
+    pub fn unsplit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active_path(cx);
+        while self.panes.len() > 1 {
+            let last = self.panes.len() - 1;
+            for tab in std::mem::take(&mut self.panes[last].tabs) {
+                let path = tab.path(cx);
+                let first = &mut self.panes[0];
+                if !matches!(&tab, Tab::Editor { .. }) || !first.tabs.iter().any(|t| matches!(t, Tab::Editor { path: p, .. } if *p == path)) {
+                    first.tabs.push(tab);
+                }
+            }
+            self.drop_pane(last);
+        }
+        self.pane = 0;
+        let at = active.and_then(|p| self.panes[0].tabs.iter().position(|t| t.path(cx) == p)).unwrap_or(0);
+        self.select_tab(0, at, window, cx);
+    }
+
+    /// Moves the keyboard to the next pane, in the order they appear.
+    pub fn next_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let order = self.grid.leaves();
+        let at = order.iter().position(|p| *p == self.pane).unwrap_or(0);
+        let next = order[(at + 1) % order.len()];
+        self.select_tab(next, self.panes[next].active, window, cx);
+    }
+
+    /// Opens this project, or just moves this file, into another complete window.
+    pub fn new_window(&mut self, with_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut files = Vec::new();
+        if let (true, Some(editor)) = (with_tab, self.active_editor()) {
+            files.extend(self.active_path(cx).map(|p| (p, Some(editor.read(cx).position(cx)))));
+            let (pane, at) = (self.pane, self.panes[self.pane].active);
+            self.close_tab(pane, at, window, cx);
+        }
+        crate::open_project_window(self.project.clone(), files, cx);
+    }
+
+    /// Writes the session a moment after things settle.
+    pub fn save_session(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_some() {
+            self.session_timer = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(700)).await;
+                let _ = this.update(cx, |this, cx| this.write_session(cx));
+            });
+        }
+    }
+
+    fn write_session(&self, cx: &App) {
+        let Some(file) = &self.session else { return };
+        let panes = self.panes.iter().map(|pane| {
+            let mut active = 0;
+            let mut tabs = Vec::new();
+            for (i, tab) in pane.tabs.iter().enumerate() {
+                if let Tab::Editor { editor, path, preview: false } = tab {
+                    if i == pane.active {
+                        active = tabs.len();
+                    }
+                    let at = editor.read(cx).position(cx);
+                    tabs.push(SavedTab { path: path.clone(), line: at.line, column: at.column });
+                }
+            }
+            SavedPane { tabs, active }
+        });
+        let session = Session { tools: self.tools.clone(), grid: self.grid.clone(), panes: panes.collect(), pane: self.pane };
+        let _ = std::fs::create_dir_all(file.parent().unwrap());
+        if let Err(error) = std::fs::write(file, serde_json::to_string(&session).unwrap_or_default()) {
+            log::warn!("saving the session: {error}");
+        }
+    }
+
+    pub fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_deref().and_then(Session::load) else { return };
+        self.tools = session.tools;
+        self.grid = session.grid;
+        self.panes = session.panes.iter().map(|_| Pane::default()).collect();
+        for (i, pane) in session.panes.iter().enumerate() {
+            self.pane = i;
+            for tab in pane.tabs.iter().filter(|t| t.path.is_file()) {
+                if let Some(editor) = self.show_file(&tab.path, false, window, cx) {
+                    editor.update(cx, |e, cx| e.go_to(Position { line: tab.line, column: tab.column }, cx));
+                }
+            }
+            self.panes[i].active = pane.active.min(self.panes[i].tabs.len().saturating_sub(1));
+        }
+        // Panes whose files are gone close up.
+        self.pane = session.pane;
+        for i in (0..self.panes.len()).rev() {
+            if self.panes[i].tabs.is_empty() && self.panes.len() > 1 {
+                self.drop_pane(i);
+            }
+        }
+        if let Some(tab) = self.active_tab() {
+            window.focus(&tab.focus(cx), cx);
+        }
+        if self.tools.is_open(Tool::Git) {
+            self.log.update(cx, |l, cx| l.show(None, cx));
+        }
+        self.focus_changed(cx);
     }
 
     // ---------------------------------------------------------------- history
@@ -650,16 +884,9 @@ impl Workspace {
 
     // ---------------------------------------------------------------- tool windows
 
-    fn slot(&mut self, dock: Dock) -> &mut Option<Tool> {
-        match dock {
-            Dock::Left => &mut self.left,
-            Dock::Right => &mut self.right,
-            Dock::Bottom => &mut self.bottom,
-        }
-    }
-
     pub fn show_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        *self.slot(tool.dock()) = Some(tool);
+        self.tools.show(tool);
+        self.save_session(cx);
         if tool == Tool::Agent {
             self.agent_waiting = false;
         }
@@ -668,8 +895,9 @@ impl Workspace {
 
     /// Opens a tool window and focuses it; a second press closes it.
     pub fn toggle_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
-        if *self.slot(tool.dock()) == Some(tool) {
-            *self.slot(tool.dock()) = None;
+        if self.tools.is_open(tool) {
+            self.tools.hide(tool);
+            self.save_session(cx);
             let focus = self.active_tab().map(|t| t.focus(cx)).unwrap_or(self.focus.clone());
             window.focus(&focus, cx);
             return cx.notify();
@@ -697,7 +925,7 @@ impl Workspace {
     }
 
     pub fn agent_needs_you(&mut self, cx: &mut Context<Self>) {
-        self.agent_waiting = self.right != Some(Tool::Agent);
+        self.agent_waiting = !self.tools.is_open(Tool::Agent);
         cx.notify();
     }
 

@@ -10,8 +10,35 @@ use crate::ui::*;
 use phoenix_core::lsp::{Severity, Status};
 use phoenix_core::usage;
 
+use super::layout::Dock;
+
 #[derive(Clone, Copy)]
 struct Divider(Dock);
+/// The border between two windows on one side.
+#[derive(Clone, Copy)]
+struct ShareDrag(Dock);
+/// The border after part `at` of a split, found by following `path` from the top.
+#[derive(Clone)]
+struct GridDrag {
+    path: Vec<usize>,
+    at: usize,
+}
+#[derive(Clone, Copy)]
+struct ToolDrag(Tool);
+#[derive(Clone)]
+struct TabDrag {
+    from: (usize, usize),
+    label: SharedString,
+}
+
+/// What follows the pointer while something is dragged.
+struct Chip(SharedString);
+impl Render for Chip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        div().px(px(9.)).py(px(4.)).rounded(px(7.)).bg(theme.popup).border_1().border_color(theme.accent).text_size(px(12.5)).text_color(theme.text).font_family(crate::assets::UI_FONT).child(self.0.clone())
+    }
+}
 
 const STRIPES: [(Tool, &str, &str); 10] = [
     (Tool::Project, "folder", "Project"),
@@ -45,7 +72,7 @@ impl Workspace {
     fn stripe_button(&self, tool: Tool, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let (_, glyph, name) = STRIPES.iter().find(|s| s.0 == tool).copied().unwrap();
-        let open = [self.left, self.right, self.bottom].contains(&Some(tool));
+        let open = self.tools.is_open(tool);
         let keys = crate::dialogs::shortcut(&*Self::action_for(tool), cx).unwrap_or_default();
         let project = self.project.read(cx);
         let busy = match tool {
@@ -71,7 +98,145 @@ impl Workspace {
             .child(icon(glyph, if open { theme.on_accent } else { theme.muted }).size(px(18.)))
             .when(busy, |d| d.child(div().absolute().top(px(4.)).right(px(4.)).size(px(7.)).rounded_full().bg(dot).border_1().border_color(theme.frame)))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle_tool(tool, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| this.tool_menu(tool, event.position, window, cx)))
+            .on_drag(ToolDrag(tool), move |_, _, _, cx| cx.new(|_| Chip(name.into())))
             .into_any_element()
+    }
+
+    fn tool_menu(&mut self, tool: Tool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.tools.place(tool);
+        let mut items: Vec<MenuItem> = Place::ALL
+            .into_iter()
+            .map(|place| {
+                let mark = if place == now { "\u{2713}  " } else { "      " };
+                MenuItem::new(format!("{mark}{}", place.name()), move |w, _, cx| w.move_tool(tool, place, cx))
+            })
+            .collect();
+        items.push(MenuItem::separator());
+        let wide = self.tools.wide;
+        items.push(MenuItem::new(if wide { "Bottom windows between the sides" } else { "Bottom windows across the full width" }, move |w, _, cx| {
+            w.tools.wide = !wide;
+            w.save_session(cx);
+            cx.notify();
+        }));
+        self.show_menu(at, items, window, cx);
+    }
+
+    fn move_tool(&mut self, tool: Tool, place: Place, cx: &mut Context<Self>) {
+        self.tools.move_to(tool, place);
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    /// One group of tool buttons. While a tool is dragged, empty groups show where it can go.
+    fn tool_group(&self, place: Place, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::of(cx).clone();
+        let tools: Vec<Tool> = STRIPES.iter().map(|s| s.0).filter(|t| self.tools.place(*t) == place).collect();
+        let dragging = cx.has_active_drag();
+        let accent = theme.accent;
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.))
+            .rounded(px(8.))
+            .when(tools.is_empty() && dragging, |d| d.child(div().size(px(30.)).rounded(px(8.)).border_1().border_dashed().border_color(theme.faint)))
+            .drag_over::<ToolDrag>(move |s, _, _, _| s.bg(accent.opacity(0.18)))
+            .on_drop(cx.listener(move |this, drag: &ToolDrag, _, cx| this.move_tool(drag.0, place, cx)))
+            .children(tools.into_iter().map(|t| self.stripe_button(t, cx)))
+            .into_any_element()
+    }
+
+    /// The windows on one side: none, one, or two sharing it.
+    fn dock(&self, dock: Dock, cx: &mut Context<Self>) -> Option<Div> {
+        let tools = self.tools.on(dock);
+        let down = dock != Dock::Bottom;
+        let base = div().relative().flex().size_full().when(down, |d| d.flex_col());
+        let fill = |d: Div| if down { d.w_full().min_h(px(0.)) } else { d.h_full().min_w(px(0.)) };
+        match tools[..] {
+            [] => None,
+            [one] => Some(base.child(fill(self.island(one, cx)).flex_1())),
+            [first, second, ..] => {
+                let share = self.tools.share[dock as usize];
+                let bar = div().id(("share", dock as usize)).flex_none().on_drag(ShareDrag(dock), |_, _, _, cx| cx.new(|_| NoDrag));
+                let bar = if down { bar.h(px(6.)).w_full().cursor(CursorStyle::ResizeUpDown) } else { bar.w(px(6.)).h_full().cursor(CursorStyle::ResizeLeftRight) };
+                Some(
+                    base.child(fill(self.island(first, cx)).flex_basis(relative(share)).flex_shrink(1.))
+                        .child(bar)
+                        .child(fill(self.island(second, cx)).flex_basis(relative(1. - share)).flex_shrink(1.))
+                        .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<ShareDrag>, _, cx| {
+                            if event.drag(cx).0 == dock {
+                                let (at, b) = (event.event.position, event.bounds);
+                                if !b.contains(&at) {
+                                    return;
+                                }
+                                let share = if down { (at.y - b.top()) / b.size.height } else { (at.x - b.left()) / b.size.width };
+                                this.tools.share[dock as usize] = share.clamp(0.15, 0.85);
+                                cx.notify();
+                            }
+                        })),
+                )
+            }
+        }
+    }
+
+    /// Editor panes, split as the grid says.
+    fn render_grid(&self, node: &Node, path: Vec<usize>, cx: &mut Context<Self>) -> AnyElement {
+        let Node::Split { down, parts } = node else {
+            let Node::Pane(i) = node else { unreachable!() };
+            return self.render_pane(*i, cx).size_full().into_any_element();
+        };
+        let down = *down;
+        let total: f32 = parts.iter().map(|p| p.0).sum();
+        let mut children: Vec<AnyElement> = Vec::new();
+        for (i, (weight, part)) in parts.iter().enumerate() {
+            let mut inner = path.clone();
+            inner.push(i);
+            let cell = div().flex_basis(relative(weight / total)).flex_shrink(1.).flex_grow(1.).min_w(px(0.)).min_h(px(0.)).child(self.render_grid(part, inner, cx));
+            children.push(if down { cell.w_full() } else { cell.h_full() }.into_any_element());
+            if i + 1 < parts.len() {
+                let id: SharedString = format!("grid-{path:?}-{i}").into();
+                let bar = div().id(id).flex_none().on_drag(GridDrag { path: path.clone(), at: i }, |_, _, _, cx| cx.new(|_| NoDrag));
+                children.push(if down { bar.h(px(6.)).w_full().cursor(CursorStyle::ResizeUpDown) } else { bar.w(px(6.)).h_full().cursor(CursorStyle::ResizeLeftRight) }.into_any_element());
+            }
+        }
+        div()
+            .size_full()
+            .flex()
+            .when(down, |d| d.flex_col())
+            .children(children)
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<GridDrag>, _, cx| {
+                let drag = event.drag(cx).clone();
+                if drag.path != path {
+                    return;
+                }
+                let (at, b) = (event.event.position, event.bounds);
+                let share = if down { (at.y - b.top()) / b.size.height } else { (at.x - b.left()) / b.size.width };
+                this.grid.resize(&drag.path, drag.at, share);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// While a tab is dragged over a pane: drop in the middle to move it there, near an edge to split.
+    fn drop_zones(&self, pane: usize, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let accent = Theme::of(cx).accent;
+        let zone = |id: usize| div().id(("zone", pane * 10 + id)).absolute().rounded(px(8.)).drag_over::<TabDrag>(move |s, _, _, _| s.bg(accent.opacity(0.2)));
+        let weak = cx.entity().downgrade();
+        let split = |down: bool, before: bool| {
+            let weak = weak.clone();
+            move |drag: &TabDrag, window: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |this, cx| this.split_with_tab(drag.from, pane, down, before, window, cx));
+            }
+        };
+        vec![
+            zone(0).left(relative(0.22)).right(relative(0.22)).top(relative(0.24)).bottom(relative(0.24)).on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| this.move_tab(drag.from, pane, None, window, cx))),
+            zone(1).left_0().top_0().bottom_0().w(relative(0.22)).on_drop(split(false, true)),
+            zone(2).right_0().top_0().bottom_0().w(relative(0.22)).on_drop(split(false, false)),
+            zone(3).top_0().left(relative(0.22)).right(relative(0.22)).h(relative(0.24)).on_drop(split(true, true)),
+            zone(4).bottom_0().left(relative(0.22)).right(relative(0.22)).h(relative(0.24)).on_drop(split(true, false)),
+        ]
     }
 
     fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -194,6 +359,16 @@ impl Workspace {
                 .when(on, |d| d.bg(if focused { theme.selected } else { theme.hover }))
                 .when(!on, |d| d.hover(|s| s.bg(theme.hover)))
                 .when(preview, |d| d.italic())
+                .on_drag(TabDrag { from: (index, i), label: label.clone().into() }, |drag, _, _, cx| {
+                    let label = drag.label.clone();
+                    cx.new(|_| Chip(label))
+                })
+                .drag_over::<TabDrag>(move |s, _, _, _| s.border_l_2().border_color(theme.accent))
+                .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
+                    cx.stop_propagation();
+                    this.move_tab(drag.from, index, Some(i), window, cx)
+                }))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| this.tab_menu(index, i, event.position, window, cx)))
                 .tooltip(move |_, cx| tooltip(full.clone().into(), cx))
                 .child(badge)
                 .child(label)
@@ -214,10 +389,12 @@ impl Workspace {
                 )
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab(index, i, window, cx)))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    if event.click_count() == 2
-                        && let Some(Tab::Editor { preview, .. }) = this.panes[index].tabs.get_mut(i)
-                    {
-                        *preview = false;
+                    if event.click_count() == 2 {
+                        // Twice keeps a preview tab; on a kept one it gives the editor the whole window.
+                        match this.panes[index].tabs.get_mut(i) {
+                            Some(Tab::Editor { preview, .. }) if *preview => *preview = false,
+                            _ => this.tools.hide_all(),
+                        }
                     }
                     this.select_tab(index, i, window, cx)
                 }))
@@ -234,14 +411,46 @@ impl Workspace {
             .overflow_x_scroll()
             .border_b_1()
             .border_color(theme.border)
+            .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| this.move_tab(drag.from, index, None, window, cx)))
             .children(tabs)
+    }
+
+    fn tab_menu(&mut self, pane: usize, at: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab(pane, at, window, cx);
+        let Some(tab) = self.panes[pane].tabs.get(at).cloned() else { return };
+        let is_file = matches!(tab, Tab::Editor { .. });
+        let mut items = vec![
+            MenuItem::new("Close", move |w, window, cx| w.close_tab(pane, at, window, cx)),
+            MenuItem::new("Close others", move |w, window, cx| (0..w.panes[pane].tabs.len()).rev().filter(|i| *i != at).for_each(|i| w.close_tab(pane, i, window, cx))),
+            MenuItem::separator(),
+            MenuItem::new("Move right", move |w, window, cx| w.split_with_tab((pane, at), pane, false, false, window, cx)),
+            MenuItem::new("Move down", move |w, window, cx| w.split_with_tab((pane, at), pane, true, false, window, cx)),
+        ];
+        if self.panes.len() > 1 {
+            let next = (pane + 1) % self.panes.len();
+            items.push(MenuItem::new("Move to the next split", move |w, window, cx| w.move_tab((pane, at), next, None, window, cx)));
+            items.push(MenuItem::new("Join all splits", |w, window, cx| w.unsplit(window, cx)));
+        }
+        if is_file {
+            items.push(MenuItem::new("Move to a new window", |w, window, cx| w.new_window(true, window, cx)));
+            items.push(MenuItem::separator());
+            let path = tab.path(cx);
+            let relative = self.project.read(cx).relative(&path);
+            let full = path.to_string_lossy().to_string();
+            items.push(MenuItem::new("Copy path", move |_, _, cx| cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(full.clone()))));
+            items.push(MenuItem::new("Copy path in project", move |_, _, cx| cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(relative.clone()))));
+            items.push(MenuItem::new(if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in file manager" }, move |_, _, cx| cx.reveal_path(&path)));
+        }
+        self.show_menu(position, items, window, cx);
     }
 
     fn render_pane(&self, index: usize, cx: &mut Context<Self>) -> Div {
         let theme = Theme::of(cx).clone();
         let pane = &self.panes[index];
-        let island = div().flex_1().min_w(px(0.)).h_full().flex().flex_col().rounded(px(10.)).overflow_hidden().bg(theme.editor);
-        let Some(tab) = pane.tabs.get(pane.active) else { return island.child(self.welcome(cx)) };
+        let island = div().flex().flex_col().rounded(px(10.)).overflow_hidden().bg(theme.editor);
+        let Some(tab) = pane.tabs.get(pane.active) else {
+            return island.relative().child(self.welcome(cx)).when(cx.has_active_drag(), |d| d.children(self.drop_zones(index, cx)));
+        };
         let conflict = match tab {
             Tab::Editor { editor, .. } if editor.read(cx).buffer.read(cx).conflict => Some(editor.read(cx).buffer.clone()),
             _ => None,
@@ -284,16 +493,56 @@ impl Workspace {
                 .child(button("resolve", "Resolve", true, cx).h(px(25.)).on_click(cx.listener(move |this, _, window, cx| this.open_merge(&path, window, cx))))
         });
         let body = match tab {
-            Tab::Editor { editor, .. } => editor.clone().into_any_element(),
+            Tab::Editor { editor, .. } => {
+                let preview = self.previews.get(&editor.entity_id()).cloned();
+                match preview.map(|p| (p.read(cx).shown, p)) {
+                    // The document takes the keyboard in the hidden editor's place.
+                    Some((Shown::Preview, p)) => div().size_full().track_focus(&editor.read(cx).focus).key_context("Preview").child(p).into_any_element(),
+                    Some((Shown::Both, p)) => div()
+                        .size_full()
+                        .flex()
+                        .child(div().flex_1().min_w(px(0.)).h_full().child(editor.clone()))
+                        .child(div().w(px(1.)).h_full().flex_none().bg(theme.border))
+                        .child(div().flex_1().min_w(px(0.)).h_full().child(p))
+                        .into_any_element(),
+                    _ => editor.clone().into_any_element(),
+                }
+            }
             Tab::Diff(diff) => diff.clone().into_any_element(),
             Tab::View(tab) => tab.view.clone().into_any_element(),
         };
+        // Files that are documents offer the source, both, or the document.
+        let shapes = matches!(tab, Tab::Editor { .. }).then(|| crate::preview::has_preview(&path)).unwrap_or(false).then(|| {
+            let now = match tab {
+                Tab::Editor { editor, .. } => self.previews.get(&editor.entity_id()).map_or(Shown::Source, |p| p.read(cx).shown),
+                _ => Shown::Source,
+            };
+            let choices = [(Shown::Source, "Source"), (Shown::Both, "Both"), (Shown::Preview, "Preview")];
+            div().absolute().top(px(6.)).right(px(10.)).flex().p(px(2.)).gap(px(1.)).rounded(px(8.)).bg(theme.editor).border_1().border_color(theme.border).children(choices.into_iter().enumerate().map(|(i, (shown, label))| {
+                div()
+                    .id(("shape", index * 10 + i))
+                    .h(px(21.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .when(shown == now, |d| d.bg(theme.selected))
+                    .when(shown != now, |d| d.text_color(theme.muted).hover(|s| s.bg(theme.hover)))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pane = index;
+                        this.show_as(shown, cx)
+                    }))
+            }).collect::<Vec<_>>())
+        });
         island
-            .child(self.tab_bar(index, cx))
+            .child(div().relative().flex_none().child(self.tab_bar(index, cx)).children(shapes))
             .children(banner)
             .children(clash)
             .children(pane.find.clone())
-            .child(div().flex_1().min_h(px(0.)).child(body))
+            .child(div().flex_1().min_h(px(0.)).relative().child(body).when(cx.has_active_drag(), |d| d.children(self.drop_zones(index, cx))))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                 if this.pane != index {
                     this.pane = index;
@@ -385,7 +634,7 @@ impl Workspace {
                     list.remove(i);
                     *active = (*active).min(list.len().saturating_sub(1));
                     if list.is_empty() {
-                        this.bottom = None;
+                        this.tools.hide(if is_run { Tool::Run } else { Tool::Terminal });
                     }
                     cx.notify();
                 })))
@@ -657,13 +906,39 @@ impl Workspace {
             )
     }
 
+    fn save_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt("Save this arrangement of windows as", "", "Save", window, cx, |w, name, _, cx| {
+            let (name, tools) = (name.trim().to_string(), w.tools.clone());
+            if !name.is_empty() {
+                w.show_toast(format!("Saved. Switch Layout brings {name} back in any project."), false, cx);
+                crate::settings::Settings::change(cx, |s| { s.layouts.insert(name, tools); });
+            }
+        });
+    }
+
+    fn switch_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut layouts: Vec<(String, Tools)> = crate::settings::Settings::of(cx).layouts.clone().into_iter().collect();
+        let mut first = Tools::default();
+        first.show(Tool::Project);
+        layouts.insert(0, ("Default".into(), first));
+        let items = layouts.into_iter().map(|(name, tools)| {
+            navigate::item(navigate::glyph("split"), name, "", Self::later(cx, move |w, _, cx| {
+                w.tools = tools.clone();
+                w.save_session(cx);
+                cx.notify();
+            }))
+        });
+        let items = items.collect();
+        self.pick("Switch layout", "Filter", vec![], 0, "", 420., crate::picker::fixed(items), window, cx);
+    }
+
     fn drag(&mut self, event: &DragMoveEvent<Divider>, _: &mut Window, cx: &mut Context<Self>) {
         let (at, bounds) = (event.event.position, event.bounds);
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         match event.drag(cx).0 {
-            Dock::Left => self.left_width = (f32::from(at.x - bounds.left()) - 43.).clamp(160., w * 0.5),
-            Dock::Right => self.right_width = (f32::from(bounds.right() - at.x) - 43.).clamp(260., w * 0.6),
-            Dock::Bottom => self.bottom_height = (f32::from(bounds.bottom() - at.y) - 31.).clamp(110., h * 0.75),
+            Dock::Left => self.tools.left = (f32::from(at.x - bounds.left()) - 43.).clamp(160., w * 0.6),
+            Dock::Right => self.tools.right = (f32::from(bounds.right() - at.x) - 43.).clamp(160., w * 0.6),
+            Dock::Bottom => self.tools.bottom = (f32::from(bounds.bottom() - at.y) - 31.).clamp(110., h * 0.8),
         }
         cx.notify();
     }
@@ -760,8 +1035,15 @@ impl Workspace {
             TerminalTool => |t, w, cx| t.toggle_tool(Tool::Terminal, w, cx);
             AgentTool => |t, w, cx| t.toggle_tool(Tool::Agent, w, cx);
             NewTerminal => |t, w, cx| t.new_terminal(None, w, cx);
-            HideTools => |t, _w, cx| { (t.left, t.right, t.bottom) = (None, None, None); cx.notify() };
-            SplitRight => |t, w, cx| t.split_right(w, cx);
+            HideTools => |t, _w, cx| { t.tools.hide_all(); t.save_session(cx); cx.notify() };
+            SplitDown => |t, w, cx| t.split(true, w, cx);
+            Unsplit => |t, w, cx| t.unsplit(w, cx);
+            NextSplit => |t, w, cx| t.next_pane(w, cx);
+            NewProjectWindow => |t, w, cx| t.new_window(false, w, cx);
+            MoveToNewWindow => |t, w, cx| t.new_window(true, w, cx);
+            SaveLayout => |t, w, cx| t.save_layout(w, cx);
+            SwitchLayout => |t, w, cx| t.switch_layout(w, cx);
+            SplitRight => |t, w, cx| t.split(false, w, cx);
             SelectInProject => |t, _w, cx| if let Some(path) = t.active_path(cx) { t.show_tool(Tool::Project, cx); t.tree.update(cx, |tree, cx| tree.reveal(&path, cx)) };
             ToggleTheme => |t, w, cx| t.toggle_theme(w, cx);
             BiggerText => |t, _w, cx| t.resize_text(1., cx);
@@ -769,6 +1051,11 @@ impl Workspace {
             AskAgent => |t, w, cx| t.ask_agent(None, w, cx);
             About => |t, w, cx| t.confirm(concat!("Phoenix ", env!("CARGO_PKG_VERSION")), "A native, light IDE for any language. Open source under the Apache License 2.0.", "OK", w, cx, |_, _, _| {});
             Preferences => |t, w, cx| t.open_settings(Page::Appearance, w, cx);
+            TogglePreview => |t, _w, cx| {
+                let now = t.active_editor().and_then(|e| t.previews.get(&e.entity_id()).map(|p| p.read(cx).shown)).unwrap_or(Shown::Source);
+                t.show_as(match now { Shown::Source => Shown::Both, Shown::Both => Shown::Preview, Shown::Preview => Shown::Source }, cx)
+            };
+            Themes => |t, w, cx| t.open_settings(Page::Themes, w, cx);
             LanguagePacks => |t, w, cx| t.open_settings(Page::Languages, w, cx);
             Engines => |t, w, cx| { let s = w.viewport_size(); t.engine_menu(point(s.width - px(300.), s.height - px(30.)), w, cx) };
             OpenFile => |_t, w, cx| {
@@ -795,35 +1082,55 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
         let quiet = self.project.read(cx).root.is_none();
-        let left_tools = [Tool::Project, Tool::Commit, Tool::Structure].map(|t| self.stripe_button(t, cx));
-        let bottom_tools = [Tool::Find, Tool::Run, Tool::Debug, Tool::Problems, Tool::Git, Tool::Terminal].map(|t| self.stripe_button(t, cx));
         let stripe = || div().w(px(40.)).flex_none().h_full().flex().flex_col().items_center().gap(px(4.));
-        let mut panes: Vec<AnyElement> = Vec::new();
-        for i in 0..self.panes.len() {
-            if i > 0 {
-                panes.push(div().w(px(6.)).flex_none().into_any_element());
-            }
-            panes.push(self.render_pane(i, cx).into_any_element());
-        }
+        let line = |theme: &Theme| div().w(px(18.)).h(px(1.)).my(px(2.)).bg(theme.border);
+        let used = |place: Place| STRIPES.iter().any(|s| self.tools.place(s.0) == place);
+        let grid = self.render_grid(&self.grid.clone(), Vec::new(), cx);
+        let bottom = self.dock(Dock::Bottom, cx).map(|d| div().h(px(self.tools.bottom)).w_full().flex_none().child(d));
+        let (inner, outer) = if self.tools.wide { (None, bottom) } else { (bottom, None) };
         let center = div()
             .flex_1()
             .min_w(px(0.))
             .h_full()
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h(px(0.)).flex().children(panes))
-            .when_some(self.bottom, |d, tool| d.child(self.divider(Dock::Bottom)).child(self.island(tool, cx).h(px(self.bottom_height)).flex_none().w_full()));
-        let body = div()
+            .child(div().flex_1().min_h(px(0.)).child(grid))
+            .when_some(inner, |d, bottom| d.child(self.divider(Dock::Bottom)).child(bottom));
+        let left = self.dock(Dock::Left, cx).filter(|_| !quiet).map(|d| div().w(px(self.tools.left)).h_full().flex_none().child(d));
+        let right = self.dock(Dock::Right, cx).map(|d| div().w(px(self.tools.right)).h_full().flex_none().child(d));
+        let row = div()
             .flex_1()
             .min_h(px(0.))
             .flex()
-            .when(!quiet, |d| d.child(stripe().children(left_tools).child(div().flex_1()).children(bottom_tools)))
-            .when(quiet, |d| d.child(div().w(px(6.))))
-            .when_some(self.left.filter(|_| !quiet), |d, tool| d.child(self.island(tool, cx).w(px(self.left_width)).flex_none().h_full()).child(self.divider(Dock::Left)))
+            .when_some(left, |d, left| d.child(left).child(self.divider(Dock::Left)))
             .child(center)
-            .when_some(self.right, |d, tool| d.child(self.divider(Dock::Right)).child(self.island(tool, cx).w(px(self.right_width)).flex_none().h_full()))
-            .when(!quiet, |d| d.child(stripe().child(self.stripe_button(Tool::Agent, cx))))
-            .when(quiet, |d| d.child(div().w(px(6.))));
+            .when_some(right, |d, right| d.child(self.divider(Dock::Right)).child(right));
+        let middle = div()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(row)
+            .when_some(outer, |d, bottom| d.child(self.divider(Dock::Bottom)).child(bottom));
+        let body = div().flex_1().min_h(px(0.)).flex();
+        let body = if quiet {
+            body.child(div().w(px(6.))).child(middle).child(div().w(px(6.)))
+        } else {
+            let left = stripe()
+                .child(self.tool_group(Place::LeftTop, cx))
+                .when(used(Place::LeftTop) && used(Place::LeftBottom), |d| d.child(line(&theme)))
+                .child(self.tool_group(Place::LeftBottom, cx))
+                .child(div().flex_1())
+                .child(self.tool_group(Place::BottomLeft, cx));
+            let right = stripe()
+                .child(self.tool_group(Place::RightTop, cx))
+                .when(used(Place::RightTop) && used(Place::RightBottom), |d| d.child(line(&theme)))
+                .child(self.tool_group(Place::RightBottom, cx))
+                .child(div().flex_1())
+                .child(self.tool_group(Place::BottomRight, cx));
+            body.child(left).child(middle).child(right)
+        };
         let toast = self.toast.clone().map(|(text, error)| {
             popup(cx)
                 .absolute()

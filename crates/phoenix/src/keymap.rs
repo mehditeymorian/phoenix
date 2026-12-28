@@ -12,7 +12,7 @@ actions!(
         ShowDiff, Annotate, FileHistory, ProjectTool, CommitTool, StructureTool, FindTool, RunTool, DebugTool, ProblemsTool, GitTool, TerminalTool,
         AgentTool, ToggleBreakpoint, Resume, StepOver, StepInto, StepOut, SplitRight, ToggleTheme, AskAgent, HideTools, LanguagePacks, Engines,
         BiggerText, SmallerText, NewTerminal, SelectInProject, Fetch, MergeBranch, RebaseBranch, Stash, Unstash, ResolveConflicts, CompareWithBranch,
-        CompareWithRevision, CompareWithClipboard, CompareWithFile
+        CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview
     ]
 );
 
@@ -105,9 +105,18 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "View", "Terminal", TerminalTool;
         "View", "New Terminal", NewTerminal;
         "View", "Agent", AgentTool;
-        "View", "Hide All Tool Windows", HideTools;
+        "View", "Hide or Restore All Tool Windows", HideTools;
         "View", "Split Right", SplitRight;
+        "View", "Split Down", SplitDown;
+        "View", "Go to Next Split", NextSplit;
+        "View", "Join All Splits", Unsplit;
+        "View", "Move Tab to New Window", MoveToNewWindow;
+        "View", "New Window for This Project", NewProjectWindow;
+        "View", "Save Layout", SaveLayout;
+        "View", "Switch Layout", SwitchLayout;
         "View", "Switch Between Light and Dark", ToggleTheme;
+        "View", "Themes", Themes;
+        "View", "Source, Both or Preview", TogglePreview;
         "View", "Increase Font Size", BiggerText;
         "View", "Decrease Font Size", SmallerText;
         "View", "What Is Using Memory", Engines;
@@ -253,6 +262,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("shift-f9", DebugSelected, None),
         KeyBinding::new(cmd!("f2"), StopRun, None),
         KeyBinding::new(cmd!("shift-f12"), HideTools, None),
+        KeyBinding::new("shift-f4", MoveToNewWindow, None),
+        KeyBinding::new("alt-tab", NextSplit, None),
+        KeyBinding::new(cmd!("shift-p"), TogglePreview, None),
         KeyBinding::new(cmd!("="), BiggerText, None),
         KeyBinding::new(cmd!("-"), SmallerText, None),
     ];

@@ -532,6 +532,7 @@ impl Render for FindBar {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
     Appearance,
+    Themes,
     Languages,
     Intelligence,
     Agents,
@@ -543,6 +544,15 @@ pub struct SettingsView {
     pub page: Page,
     pub focus: FocusHandle,
     busy: Option<String>,
+    editing: Option<ThemeEdit>,
+    note: Option<String>,
+}
+
+/// A theme being changed, with one field per colour.
+struct ThemeEdit {
+    theme: crate::theme::Theme,
+    fields: Vec<(&'static str, String, String, Entity<Editor>)>,
+    _subscriptions: Vec<Subscription>,
 }
 
 pub enum SettingsEvent {
@@ -553,7 +563,7 @@ impl EventEmitter<SettingsEvent> for SettingsView {}
 
 impl SettingsView {
     pub fn new(project: Entity<Project>, page: Page, cx: &mut Context<Self>) -> Self {
-        Self { project, page, focus: cx.focus_handle(), busy: None }
+        Self { project, page, focus: cx.focus_handle(), busy: None, editing: None, note: None }
     }
 
     fn choice(&self, id: &'static str, options: &[(&'static str, &'static str)], value: &str, cx: &mut Context<Self>, set: fn(&mut Settings, String)) -> Div {
@@ -576,9 +586,7 @@ impl SettingsView {
                 .on_click(cx.listener(move |_, _, window, cx| {
                     let key = key.clone();
                     Settings::change(cx, |s| set(s, key));
-                    let theme = Theme::pick(&Settings::of(cx).theme, window.appearance());
-                    cx.set_global(theme);
-                    cx.refresh_windows();
+                    crate::settings::apply_theme(window, cx);
                 }))
         }))
     }
@@ -616,6 +624,197 @@ impl SettingsView {
                 Settings::change(cx, |s| change(s, 1.));
                 cx.refresh_windows();
             })))
+    }
+
+    fn edit_theme(&mut self, mut theme: crate::theme::Theme, window: &mut Window, cx: &mut Context<Self>) {
+        let mut subscriptions = Vec::new();
+        let fields = theme
+            .colors()
+            .into_iter()
+            .map(|(group, name, label, color)| {
+                let field = Editor::field("", window, cx);
+                field.update(cx, |f, cx| f.set_value(&crate::theme::write(color), cx));
+                let key = name.clone();
+                subscriptions.push(cx.subscribe(&field, move |this: &mut Self, field, event, cx| {
+                    let (true, Some(edit)) = (matches!(event, editor::EditorEvent::Changed), &mut this.editing) else { return };
+                    let Some(color) = crate::theme::parse(&field.read(cx).text(cx)) else { return cx.notify() };
+                    edit.theme.set(group, &key, color);
+                    if let Err(error) = crate::theme::save(&edit.theme) {
+                        log::error!("saving the theme: {error:#}");
+                    }
+                    // Shown at once, in the whole app.
+                    let theme = edit.theme.clone();
+                    cx.set_global(theme);
+                    cx.refresh_windows();
+                }));
+                (group, name, label, field)
+            })
+            .collect();
+        cx.set_global(theme.clone());
+        cx.refresh_windows();
+        self.editing = Some(ThemeEdit { theme, fields, _subscriptions: subscriptions });
+        cx.notify();
+    }
+
+    fn use_theme(theme: &crate::theme::Theme, window: &Window, cx: &mut App) {
+        let (name, dark) = (theme.name.clone(), theme.dark);
+        Settings::change(cx, |s| {
+            if dark { s.dark_theme = name } else { s.light_theme = name }
+            // Choosing a theme shows it, even when the system says otherwise.
+            if s.theme != "system" {
+                s.theme = if dark { "dark" } else { "light" }.into();
+            }
+        });
+        if Settings::of(cx).theme == "system" && Theme::pick(Settings::of(cx), window.appearance()).dark != dark {
+            Settings::change(cx, |s| s.theme = if dark { "dark" } else { "light" }.into());
+        }
+        crate::settings::apply_theme(window, cx);
+    }
+
+    fn themes(&self, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::of(cx).clone();
+        if let Some(edit) = &self.editing {
+            let mut body = div().child(
+                div()
+                    .pb(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(button("back", "All themes", false, cx).on_click(cx.listener(|this, _, window, cx| {
+                        this.editing = None;
+                        crate::settings::apply_theme(window, cx);
+                    })))
+                    .child(div().flex_1().text_size(px(13.)).text_color(theme.muted).child(format!("Changing {}. Every colour applies as you type.", edit.theme.name))),
+            );
+            for (group, title) in [("colors", "Window"), ("code", "Code"), ("terminal", "Terminal")] {
+                let cells = edit.fields.iter().filter(|f| f.0 == group).map(|(_, name, label, field)| {
+                    let color = crate::theme::parse(&field.read(cx).text(cx));
+                    div()
+                        .id(SharedString::from(format!("{group}-{name}")))
+                        .w(relative(0.5))
+                        .h(px(34.))
+                        .pr(px(14.))
+                        .flex()
+                        .items_center()
+                        .gap(px(9.))
+                        .child(div().size(px(18.)).flex_none().rounded(px(5.)).border_1().border_color(theme.border).bg(color.unwrap_or(gpui::transparent_black())))
+                        .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(12.5)).child(label.clone()))
+                        .child(
+                            div()
+                                .w(px(92.))
+                                .h(px(25.))
+                                .px(px(7.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(if color.is_some() { theme.border } else { theme.error })
+                                .bg(theme.editor)
+                                .child(field.clone()),
+                        )
+                });
+                body = body.child(div().pt(px(12.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted).child(title)).child(div().flex().flex_wrap().children(cells.collect::<Vec<_>>()));
+            }
+            return body;
+        }
+        let settings = Settings::of(cx).clone();
+        let own = crate::theme::custom();
+        let count = own.len();
+        let list = crate::theme::built_in().into_iter().map(|t| (t, false)).chain(own.into_iter().map(|t| (t, true)));
+        let rows = list.enumerate().map(|(i, (mut t, mine))| {
+            let chosen = t.name == if t.dark { settings.dark_theme.clone() } else { settings.light_theme.clone() };
+            let code = |t: &mut crate::theme::Theme, name: &str| t.colors().into_iter().find(|c| c.0 == "code" && c.1 == name).map(|c| c.3).unwrap_or(t.text);
+            let (keyword, string, function, plain) = (code(&mut t, "keyword"), code(&mut t, "string"), code(&mut t, "function"), t.text);
+            // A few words of code, drawn in the theme's own colours.
+            let sample = div()
+                .w(px(190.))
+                .h(px(34.))
+                .flex_none()
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(t.editor)
+                .font_family(CODE_FONT)
+                .text_size(px(11.5))
+                .child(div().text_color(keyword).child("func"))
+                .child(div().text_color(function).child("open"))
+                .child(div().text_color(plain).child("="))
+                .child(div().text_color(string).child("\"ok\""))
+                .child(div().flex_1())
+                .child(div().size(px(9.)).rounded_full().bg(t.accent));
+            let (pick, copy, change, drop) = (t.clone(), t.clone(), t.clone(), t.name.clone());
+            div()
+                .py(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(sample)
+                .child(div().flex_1().min_w(px(0.)).child(div().truncate().text_size(px(13.)).child(t.name.clone())).child(div().text_size(px(12.)).text_color(theme.muted).child(match (chosen, t.dark) {
+                    (true, true) => "In use when dark",
+                    (true, false) => "In use when light",
+                    (false, true) => "Dark",
+                    (false, false) => "Light",
+                })))
+                .when(mine, |d| {
+                    d.child(icon_button(("edit-theme", i), "palette", "Change its colours", cx).on_click(cx.listener(move |this, _, window, cx| {
+                        Self::use_theme(&change, window, cx);
+                        this.edit_theme(change.clone(), window, cx)
+                    })))
+                    .child(icon_button(("drop-theme", i), "close", "Delete", cx).on_click(cx.listener(move |_, _, window, cx| {
+                        let _ = std::fs::remove_file(crate::theme::path_of(&drop));
+                        crate::settings::apply_theme(window, cx);
+                        cx.notify();
+                    })))
+                })
+                .child(button(("copy-theme", i), "Customise", false, cx).h(px(25.)).on_click(cx.listener(move |this, _, window, cx| {
+                    let mut new = copy.clone();
+                    let taken = |name: &str| crate::theme::Theme::named(name).is_some();
+                    new.name = (1..).map(|n| if n == 1 { format!("My {}", copy.name.trim_start_matches("Phoenix ").trim_start_matches("My ")) } else { format!("My {} {n}", copy.name.trim_start_matches("My ")) }).find(|n| !taken(n)).unwrap();
+                    if let Err(error) = crate::theme::save(&new) {
+                        this.note = Some(format!("{error:#}"));
+                        return cx.notify();
+                    }
+                    Self::use_theme(&new, window, cx);
+                    this.edit_theme(new, window, cx);
+                })))
+                .when(!chosen, |d| d.child(button(("use-theme", i), "Use", false, cx).h(px(25.)).on_click(cx.listener(move |_, _, window, cx| Self::use_theme(&pick, window, cx)))))
+        });
+        let rows: Vec<_> = rows.collect();
+        let folder = crate::theme::folder().to_string_lossy().to_string();
+        div()
+            .child(
+                div()
+                    .pb(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().flex_1().min_w(px(0.)).text_size(px(12.5)).text_color(theme.muted).child(self.note.clone().unwrap_or_else(|| "One theme for light, one for dark. Themes made for VS Code (.json) and JetBrains (.icls) can be imported.".into())))
+                    .child(button("import-theme", "Import\u{2026}", false, cx).on_click(cx.listener(|_, _, window, cx| {
+                        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Import".into()) });
+                        cx.spawn_in(window, async move |this, cx| {
+                            let Ok(Ok(Some(paths))) = paths.await else { return };
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                this.note = match crate::theme::import(&paths[0]) {
+                                    Ok(t) => {
+                                        Self::use_theme(&t, window, cx);
+                                        Some(format!("Imported {}", t.name))
+                                    }
+                                    Err(error) => Some(format!("Could not import it: {error:#}")),
+                                };
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }))),
+            )
+            .children(rows)
+            .when(count > 0, |d| d.child(div().pt(px(10.)).text_size(px(12.)).text_color(theme.faint).child(format!("Your themes are files in {folder}"))))
     }
 
     fn languages(&self, cx: &mut Context<Self>) -> Div {
@@ -683,7 +882,8 @@ impl Render for SettingsView {
         let theme = Theme::of(cx).clone();
         let settings = Settings::of(cx).clone();
         let pages = [
-            (Page::Appearance, "palette", "Appearance"),
+            (Page::Appearance, "moon", "Appearance"),
+            (Page::Themes, "palette", "Themes"),
             (Page::Languages, "package", "Languages"),
             (Page::Intelligence, "gauge", "Performance"),
             (Page::Agents, "agent", "Agents"),
@@ -714,10 +914,11 @@ impl Render for SettingsView {
             Page::Appearance => (
                 "Appearance",
                 div()
-                    .child(self.setting("Theme", "", self.choice("theme", &[("system", "System"), ("light", "Light"), ("dark", "Dark")], &settings.theme, cx, |s, v| s.theme = v), cx))
+                    .child(self.setting("Light or dark", "", self.choice("theme", &[("system", "System"), ("light", "Light"), ("dark", "Dark")], &settings.theme, cx, |s, v| s.theme = v), cx))
                     .child(self.setting("Editor font size", "", self.stepper("font", format!("{} px", settings.font_size), cx, |s, d| s.font_size = (s.font_size + d).clamp(9., 28.)), cx))
                     .child(self.setting("Line spacing", "", self.stepper("line", format!("{:.1}", settings.line_height), cx, |s, d| s.line_height = ((s.line_height * 10. + d).round() / 10.).clamp(1.2, 2.2)), cx)),
             ),
+            Page::Themes => ("Themes", self.themes(cx)),
             Page::Languages => ("Languages", self.languages(cx)),
             Page::Intelligence => (
                 "Performance",

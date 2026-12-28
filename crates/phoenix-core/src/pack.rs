@@ -145,6 +145,12 @@ pub enum Style {
 }
 
 impl Style {
+    /// In declaration order, as theme files spell them.
+    pub const NAMES: [&str; 24] = [
+        "keyword", "string", "escape", "number", "constant", "comment", "doc_comment", "function", "function_call", "type", "field", "parameter",
+        "variable", "builtin", "operator", "punctuation", "tag", "attribute", "label", "module", "heading", "link", "emphasis", "strong",
+    ];
+
     fn from_capture(name: &str) -> Option<Style> {
         use Style::*;
         Some(match name {
@@ -240,6 +246,16 @@ impl Registry {
                 None
             }
         }
+    }
+
+    /// By id, name or file extension, as people write it after ``` in Markdown.
+    pub fn load_named(&self, name: &str) -> Option<Arc<Loaded>> {
+        let name = name.to_lowercase();
+        if name.is_empty() {
+            return None;
+        }
+        let known = self.installed().into_iter().find(|m| m.id == name || m.name.to_lowercase() == name || m.extensions.iter().any(|e| *e == name))?;
+        self.load(&known.id)
     }
 
     pub fn load_for_path(&self, path: &Path) -> Option<Arc<Loaded>> {

@@ -8,6 +8,9 @@ use std::path::PathBuf;
 pub struct Settings {
     /// `system`, `light` or `dark`.
     pub theme: String,
+    /// The themes used while the system, or the setting above, is light or dark.
+    pub light_theme: String,
+    pub dark_theme: String,
     pub font_size: f32,
     pub line_height: f32,
     pub format_on_save: bool,
@@ -17,6 +20,9 @@ pub struct Settings {
     pub language_servers: String,
     /// Minutes without use before a language server is stopped.
     pub idle_minutes: u64,
+    /// Named arrangements of tool windows.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub layouts: std::collections::BTreeMap<String, crate::workspace::layout::Tools>,
     /// The agent the panel starts with.
     pub agent: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -36,12 +42,15 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "system".into(),
+            light_theme: crate::theme::LIGHT.into(),
+            dark_theme: crate::theme::DARK.into(),
             font_size: 13.0,
             line_height: 1.6,
             format_on_save: true,
             inlay_hints: true,
             language_servers: "on-demand".into(),
             idle_minutes: 10,
+            layouts: Default::default(),
             agent: String::new(),
             agents: Vec::new(),
         }
@@ -78,6 +87,13 @@ impl Settings {
         }
         cx.set_global(settings);
     }
+}
+
+/// Applies the theme the settings ask for, everywhere.
+pub fn apply_theme(window: &gpui::Window, cx: &mut App) {
+    let theme = crate::theme::Theme::pick(Settings::of(cx), window.appearance());
+    cx.set_global(theme);
+    cx.refresh_windows();
 }
 
 /// Recently opened projects, newest first.

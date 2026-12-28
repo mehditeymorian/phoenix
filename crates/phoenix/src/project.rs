@@ -58,6 +58,9 @@ pub struct DebugState {
 }
 
 pub struct Project {
+    /// Open windows over this project, and the one used last.
+    pub windows: usize,
+    pub front: Option<EntityId>,
     pub root: Option<PathBuf>,
     pub packs: Arc<Registry>,
     pub index: Option<Arc<Index>>,
@@ -183,6 +186,8 @@ impl Project {
             }
         }));
         let mut project = Self {
+            windows: 0,
+            front: None,
             packs: packs.clone(),
             index: None,
             servers,

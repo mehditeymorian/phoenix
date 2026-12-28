@@ -532,21 +532,10 @@ impl Workspace {
         });
     }
 
-    pub fn split_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.active_path(cx) else { return };
-        let at = self.active_editor().map(|e| e.read(cx).position(cx));
-        if self.panes.len() < 3 {
-            self.panes.insert(self.pane + 1, Pane::default());
-        }
-        self.pane = (self.pane + 1).min(self.panes.len() - 1);
-        self.open_path(&path, at, false, window, cx);
-    }
-
     pub fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = if Theme::of(cx).dark { "light" } else { "dark" };
         Settings::change(cx, |s| s.theme = next.into());
-        cx.set_global(Theme::pick(next, window.appearance()));
-        cx.refresh_windows();
+        crate::settings::apply_theme(window, cx);
     }
 
     pub fn resize_text(&mut self, by: f32, cx: &mut Context<Self>) {

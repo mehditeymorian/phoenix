@@ -12,6 +12,7 @@ mod markdown;
 mod merge_view;
 mod panels;
 mod picker;
+mod preview;
 mod project;
 mod settings;
 mod terminal;
@@ -62,7 +63,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         assets::load_fonts(cx);
         cx.set_global(Settings::load());
-        cx.set_global(Theme::pick(&Settings::of(cx).theme, cx.window_appearance()));
+        cx.set_global(Theme::pick(Settings::of(cx), cx.window_appearance()));
         keymap::bind(cx);
         keymap::menus(cx);
         cx.on_action(|_: &keymap::Quit, cx| cx.quit());
@@ -133,6 +134,16 @@ fn open_paths(targets: Vec<Target>, cx: &mut App) {
 }
 
 pub fn open_window(root: Option<PathBuf>, files: Vec<Target>, cx: &mut App) {
+    open(root, None, files, cx);
+}
+
+/// Another window over a project that is already open. They share everything but their layout.
+pub fn open_project_window(project: Entity<project::Project>, files: Vec<Target>, cx: &mut App) {
+    let root = project.read(cx).root.clone();
+    open(root, Some(project), files, cx);
+}
+
+fn open(root: Option<PathBuf>, over: Option<Entity<project::Project>>, files: Vec<Target>, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(if root.is_some() { 1440. } else { 1000. }), px(900.)), cx);
     let title = root.as_ref().and_then(|r| r.file_name()).map_or("Phoenix".into(), |n| n.to_string_lossy().to_string());
     let options = WindowOptions {
@@ -143,16 +154,21 @@ pub fn open_window(root: Option<PathBuf>, files: Vec<Target>, cx: &mut App) {
         ..Default::default()
     };
     let opened = cx.open_window(options, move |window, cx| {
-        let workspace = cx.new(|cx| Workspace::new(root, window, cx));
+        let restore = files.is_empty();
+        let workspace = cx.new(|cx| match over {
+            Some(project) => Workspace::over(project, window, cx),
+            None => Workspace::new(root, window, cx),
+        });
         workspace.update(cx, |w, cx| {
             window.focus(&w.focus, cx);
             for (path, at) in &files {
                 w.open_path(path, *at, false, window, cx);
             }
+            if restore {
+                w.restore_session(window, cx);
+            }
             cx.observe_window_appearance(window, |_, window, cx| {
-                let theme = Theme::pick(&Settings::of(cx).theme, window.appearance());
-                cx.set_global(theme);
-                cx.refresh_windows();
+                settings::apply_theme(window, cx);
             })
             .detach();
         });
