@@ -20,6 +20,10 @@ impl Workspace {
             self.plugin_panels.retain(|id, _| known.contains(id));
             self.tools.close_plugins(&known);
             self.begin_features(cx);
+            // Every plugin started over, so windows on screen are asked for again.
+            for id in known.into_iter().filter(|id| self.tools.is_open(Tool::Plugin(*id))).collect::<Vec<_>>() {
+                self.show_plugin_panel(id, cx);
+            }
             let names: Vec<String> = phoenix_core::plugin::installed().into_iter().filter_map(|p| Some(p.1.ok()?.name)).collect();
             self.project.update(cx, |p, cx| p.plugins_changed(&names, cx));
             // Files that are open already are news to a plugin that was just added.
