@@ -1,0 +1,98 @@
+#!/bin/bash
+# What GitHub Actions runs. The workflow file only decides when; the steps are here.
+#
+#   tools/ci test            on Linux: build everything and run the tests
+#   tools/ci mac             on a Mac: build Phoenix.app, open it, leave the zip and a screenshot in out/
+#   tools/ci release TAG     publish the zip in out/ as a GitHub release
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+
+check_tag() {
+  if [ "$1" != "v$version" ]; then
+    echo "::error::The tag is $1 but Cargo.toml says $version. Change the version, commit, then tag v$version."
+    exit 1
+  fi
+}
+
+test_linux() {
+  sudo apt-get update -qq
+  sudo apt-get install -y -qq clang cmake pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+    libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libssl-dev
+  rustup toolchain install stable --profile minimal --no-self-update
+  rustup default stable
+  cargo test --locked --workspace
+  tools/build-packs target/ci-packs
+}
+
+build_mac() {
+  if [ "${GITHUB_REF_TYPE:-}" = tag ]; then check_tag "$GITHUB_REF_NAME"; fi
+  rustup toolchain install stable --profile minimal --no-self-update --target aarch64-apple-darwin
+  rustup default stable
+  tools/bundle-macos
+  codesign --verify --deep --strict --verbose=2 dist/Phoenix.app
+  mkdir -p out
+  cp dist/Phoenix.zip "out/Phoenix-$version-macos-arm64.zip"
+  open_app
+}
+
+# Opens the zipped app the way a user would and requires a window that is still there ten seconds later.
+open_app() {
+  local work app binary pid="" window=""
+  work=$(mktemp -d)
+  ditto -x -k dist/Phoenix.zip "$work"
+  app="$work/Phoenix.app"
+  binary="$app/Contents/MacOS/phoenix"
+  export PHOENIX_CONFIG="$work/config" PHOENIX_CACHE="$work/cache"
+  [ "$("$binary" --version)" = "phoenix $version" ]
+  "$binary" packs add go
+  mkdir "$work/hello"
+  printf 'module hello\n\ngo 1.24\n' > "$work/hello/go.mod"
+  printf 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("Hello from Phoenix")\n}\n' > "$work/hello/main.go"
+
+  swiftc -o "$work/window" tools/window.swift
+  open -n --env PHOENIX_CONFIG="$PHOENIX_CONFIG" --env PHOENIX_CACHE="$PHOENIX_CACHE" \
+    --stdout "$work/log" --stderr "$work/log" "$app" --args "$work/hello/main.go"
+  for _ in $(seq 30); do
+    sleep 1
+    pid=$(pgrep -f "$binary" | head -1 || true)
+    if [ -n "$pid" ] && window=$("$work/window" "$pid"); then break; fi
+  done
+  sleep 10
+  if [ -n "$window" ]; then
+    # A picture is a help, not a requirement: the system may refuse screen recording.
+    screencapture -x -o -l "${window%% *}" out/window.png || screencapture -x out/window.png || true
+  fi
+  cat "$work/log" || true
+  if [ -z "$pid" ] || ! kill -0 "$pid" || ! "$work/window" "$pid"; then
+    echo "::error::Phoenix did not stay open on macOS $(sw_vers -productVersion)."
+    find ~/Library/Logs/DiagnosticReports -iname 'phoenix*' -exec head -c 6000 {} \; || true
+    exit 1
+  fi
+  echo "Phoenix $version opened on macOS $(sw_vers -productVersion)."
+  kill "$pid"
+}
+
+release() {
+  check_tag "$1"
+  cat > notes.md <<END
+For Apple silicon Macs, macOS 13 or later. With the [GitHub CLI](https://cli.github.com):
+
+\`\`\`sh
+gh release download $1 -R $GITHUB_REPOSITORY -p '*macos-arm64.zip' -D /tmp --clobber
+ditto -x -k /tmp/Phoenix-$version-macos-arm64.zip /Applications
+open /Applications/Phoenix.app
+\`\`\`
+
+The app is not notarised by Apple. If you download the zip in a browser, allow the first launch under System Settings > Privacy & Security > Open Anyway.
+END
+  gh release create "$1" "out/Phoenix-$version-macos-arm64.zip" --verify-tag --title "Phoenix $version" \
+    --notes-file notes.md --generate-notes
+}
+
+case "${1:-}" in
+  test) test_linux ;;
+  mac) build_mac ;;
+  release) release "$2" ;;
+  *) sed -n '2,6s/^# \{0,1\}//p' "$0"; exit 1 ;;
+esac

@@ -66,6 +66,16 @@ tools/bundle-macos                       # dist/Phoenix.app
 
 `tools/bundle-macos` also works on Linux with LLVM's linker, Zig and `rcodesign`; nothing from Apple's SDK is needed. The app itself runs on Linux too, which is how it is tested.
 
+## Releases
+
+GitHub Actions tests every push on Linux. For a release, change `version` in `Cargo.toml`, commit it with `Cargo.lock`, then push a tag with the same number:
+
+```sh
+git tag v0.1.2 && git push origin v0.1.2
+```
+
+A Mac then builds `Phoenix.app` and opens it. Only if its window stays up, and the tests pass, is the release published. The steps are in [`tools/ci`](tools/ci).
+
 ## Language packs
 
 Settings, Languages, or `phoenix packs add go`. To make one, copy a folder from [`packs/`](packs):

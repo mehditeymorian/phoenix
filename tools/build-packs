@@ -2,15 +2,15 @@
 """Compiles every grammar in packs/grammars.txt into a small library beside its queries.
 
     tools/build-packs OUT            for this machine
-    tools/build-packs OUT --macos    for Apple silicon, from any system (needs zig)
+    tools/build-packs OUT --macos    for Apple silicon, from any system (needs zig, except on a Mac)
 """
 import io, os, shutil, subprocess, sys, tarfile, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 out = os.path.abspath(sys.argv[1])
-cross = "--macos" in sys.argv
-mac = cross or sys.platform == "darwin"
+mac = "--macos" in sys.argv or sys.platform == "darwin"
+cross = mac and sys.platform != "darwin"
 cache = os.environ.get("PHOENIX_GRAMMARS", os.path.expanduser("~/.cache/phoenix-grammars"))
 os.makedirs(cache, exist_ok=True)
 
@@ -34,7 +34,8 @@ def build(line):
         zig = os.environ.get("PHOENIX_ZIG", "zig")
         command = [zig, "cc", "-target", "aarch64-macos.13.0", "-dynamiclib", "-s", "-install_name", "@rpath/grammar.dylib"]
     else:
-        command = [os.environ.get("CC", "cc"), "-dynamiclib" if mac else "-shared"] + ([] if mac else ["-s"])
+        command = [os.environ.get("CC", "cc")]
+        command += ["-dynamiclib", "-arch", "arm64", "-mmacosx-version-min=13.0", "-install_name", "@rpath/grammar.dylib"] if mac else ["-shared", "-s"]
     subprocess.run(command + flags + files + ["-o", library], check=True)
     for license in ("LICENSE", "LICENSE.md"):
         if os.path.exists(f"{folder}/{license}"):

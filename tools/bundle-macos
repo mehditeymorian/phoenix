@@ -10,7 +10,8 @@ if [ "$(uname)" != Darwin ]; then
   export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$PWD/tools/macos-link.sh"
   export CC_aarch64_apple_darwin="$PWD/tools/zigcc-macos.sh" SDKROOT="$PWD/tools/macos-stubs"
 fi
-cargo build --release -p phoenix --target $target
+export MACOSX_DEPLOYMENT_TARGET=13.0
+cargo build --release --locked -p phoenix --target $target
 app=dist/Phoenix.app
 rm -rf dist && mkdir -p $app/Contents/MacOS $app/Contents/Resources
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
