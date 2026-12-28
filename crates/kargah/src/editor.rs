@@ -233,11 +233,12 @@ impl Editor {
 
     fn restart_blink(&mut self, cx: &mut Context<Self>) {
         self.blink_on = true;
+        // After a few seconds without input the caret stays lit and the window stops drawing.
         self.blink = cx.spawn(async move |this, cx| {
-            loop {
+            for step in 0..20 {
                 cx.background_executor().timer(Duration::from_millis(530)).await;
                 let alive = this.update(cx, |this, cx| {
-                    this.blink_on = !this.blink_on;
+                    this.blink_on = step % 2 == 1;
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -1613,7 +1614,7 @@ fn expand_snippet(source: &str) -> (String, Vec<Range<usize>>) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{expand_snippet, map_offset, word_left, word_right};
 
     #[test]
     fn snippets_expand() {

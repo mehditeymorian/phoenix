@@ -1,0 +1,95 @@
+# Kargah
+
+A native IDE for any language, written in Rust. *Kargah* (کارگاه) is Persian for workshop, and for a loom.
+
+It aims for the cohesion of the JetBrains IDEs without one app per language and without gigabytes of memory. There is no web view and no JVM: the interface is drawn on the GPU with [GPUI](https://github.com/zed-industries/gpui).
+
+**Status: 0.1, early.** It is usable on real projects, and it has rough edges. See [what is missing](#what-is-missing).
+
+## What it does
+
+- **Search Everywhere** (Shift twice): files, types, symbols and actions in one list.
+- **Navigation**: declaration, implementation, usages, file structure, recent files, back and forward.
+- **Editing**: completion, parameter hints, quick documentation, multiple carets, syntax-aware selection, folding, rename, quick fixes, formatting on save.
+- **Find in Files** with a live, editable preview. Unsaved text is searched too.
+- **Run and debug**: finds `main` functions, tests, npm scripts and make targets by itself. Breakpoints, stepping, variables, evaluate.
+- **Git**: commit chosen files, side-by-side diff, revert a single change, branches, log, blame, change marks in the gutter.
+- **Agents**: any program that speaks the [Agent Client Protocol](https://agentclientprotocol.com), such as Claude, Codex, Gemini CLI, Copilot or OpenCode.
+- **Quick look**: `kargah file.go:42` opens a file at once, with no project and no index.
+
+Shortcuts follow the IntelliJ macOS keymap.
+
+## How it stays light
+
+| | |
+|---|---|
+| **Languages are packs** | The app knows no language. A pack is a manifest, a small compiled grammar and a few queries. Its grammar loads when you open such a file. |
+| **The index is on disk** | Names, structure and a trigram index of all text live in memory-mapped files. The system can drop those pages whenever it needs the memory. |
+| **Work is not repeated** | Reopening a project compares sizes and times and indexes only what changed. Indexing uses at most four threads, at low priority. |
+| **Language servers wait** | Reading, searching and jumping use the index. A server such as gopls starts at the first edit, completion or usage search, and stops after ten idle minutes. |
+| **It is in the status bar** | Memory of Kargah, each language server, the debugger and the agent, measured, always visible. |
+
+Measured on the Kubernetes repository (32,128 files, 5.7 million lines of Go) on a 4-core Linux machine with software rendering, on 28 December 2026. macOS has not been measured yet.
+
+| | |
+|---|---|
+| First index | 28 s, 135 MB at its peak |
+| Opening it again | window drawn in 0.7 s, changes checked in 0.6 s |
+| Memory, project open | 44 MB private, plus index pages the system can drop |
+| Find a symbol among 898,000 | 2 to 9 ms |
+| Find text in every file | 42 ms, shown |
+| Index on disk | 81 MB |
+
+## AI native, not an AI harness
+
+Kargah contains no model, prompts or keys. It gives the agent you already use what an IDE knows: the project index, exact usages, current problems, unsaved text and what you are looking at. These are MCP tools, so they also work outside the app:
+
+```sh
+claude mcp add kargah -- kargah mcp /path/to/project
+```
+
+Edits go through open editors, so they can be undone. Agents that offer an ask-first mode are started in it. A snapshot is taken before the first prompt, and *Undo all* returns to it.
+
+## Build
+
+On an Apple silicon Mac with [Rust](https://rustup.rs):
+
+```sh
+tools/build-packs target/release/packs   # language packs, needs Python 3 and the Xcode command line tools
+cargo run --release -p kargah
+tools/bundle-macos                       # dist/Kargah.app
+```
+
+`tools/bundle-macos` also works on Linux with LLVM's linker, Zig and `rcodesign`; nothing from Apple's SDK is needed. The app itself runs on Linux too, which is how it is tested.
+
+## Language packs
+
+Settings, Languages, or `kargah packs add go`. To make one, copy a folder from [`packs/`](packs):
+
+```
+pack.toml        name, extensions, comments, server, debugger, run commands
+grammar.dylib    a compiled tree-sitter grammar
+highlights.scm   colours
+symbols.scm      what Search Everywhere and Structure list
+runnables.scm    what gets a run arrow
+```
+
+Then `kargah packs add ./my-pack`. A grammar is native code: install packs only from people you trust.
+
+## Layout
+
+- `crates/kargah-core`: the engine, with no interface. Packs, index, LSP, DAP, git, ACP and MCP clients.
+- `crates/kargah`: the app.
+- `packs`: 26 languages.
+- [`docs/design.md`](docs/design.md): decisions and the research behind them.
+
+## What is missing
+
+- Remote development, collaboration, database tools, a merge conflict editor, a profiler, coverage.
+- Plugins beyond language packs. The plan is WebAssembly, so a plugin cannot slow or crash the app.
+- Bidirectional text in the editor, and screen reader support.
+- Refactorings are those the language server offers. JetBrains has more.
+
+## License
+
+Apache 2.0. Fonts: Inter and JetBrains Mono, both under the SIL Open Font License. Each language pack carries its grammar's license.

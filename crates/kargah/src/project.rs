@@ -276,7 +276,9 @@ impl Project {
             let work = cx.background_executor().spawn(async move {
                 index::background_priority();
                 let result = index.refresh();
-                (result, run::discover(&index, &packs))
+                let runs = run::discover(&index, &packs);
+                index::release_memory();
+                (result, runs)
             });
             let ticker = this.update(cx, |_, cx| {
                 cx.spawn(async move |this: WeakEntity<Self>, cx| {

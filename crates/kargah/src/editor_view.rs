@@ -185,6 +185,13 @@ impl Element for EditorElement {
             let content = rows as f32 * lh;
             // Code can scroll until only its last lines are left.
             let limit = if code { (content - lh * 4.).max(0.) } else { (content - height).max(0.) };
+            // A panel that opens below must not hide the line being worked on.
+            if let Some(old) = &editor.layout
+                && old.bounds.size.height > bounds.size.height
+                && old.point(editor.head(), editor, buffer).is_some_and(|p| p.y < old.bounds.bottom())
+            {
+                editor.reveal = editor.reveal.or(Some(Reveal::Fit));
+            }
             if let Some(reveal) = editor.reveal.take() {
                 let head = editor.head();
                 let line = buffer.line_of(head);

@@ -77,7 +77,8 @@ impl Workspace {
     fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::of(cx).clone();
         let project = self.project.read(cx);
-        let name = project.root.as_ref().and_then(|r| r.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "No folder".into());
+        let name = project.root.as_ref().and_then(|r| r.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Quick look".into());
+        let quiet = project.root.is_none();
         let git = project.git.clone();
         let has_repo = project.repo.is_some();
         let run = project.run.clone();
@@ -135,12 +136,12 @@ impl Workspace {
                     .items_center()
                     .gap(px(2.))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
+                    .when(!quiet, |d| d.child(
                         widget("run-config")
                             .child(div().max_w(px(220.)).truncate().child(run.as_ref().map_or("Choose what to run".to_string(), |r| r.name.clone())))
                             .child(small_icon("down", theme.muted).size(px(11.)))
                             .on_click(cx.listener(|this, _, window, cx| this.choose_run(window, cx))),
-                    )
+                    ))
                     .when(run.is_some(), |d| {
                         d.child(icon_button("run", "play", "Run", cx).child(div().absolute().child(icon("play", theme.added))).on_click(cx.listener(|this, _, window, cx| this.run_selected(false, window, cx))))
                     })
@@ -437,7 +438,9 @@ impl Workspace {
             let buffer = editor.buffer.read(cx);
             let at = editor.position(cx);
             if let Some(path) = &buffer.path {
-                crumbs.extend(project.relative(path).split('/').map(str::to_string));
+                let parts: Vec<String> = project.relative(path).split('/').filter(|p| !p.is_empty()).map(str::to_string).collect();
+                let skip = if project.root.is_some() { 0 } else { parts.len().saturating_sub(4) };
+                crumbs.extend(parts.into_iter().skip(skip));
             }
             crumbs.extend(buffer.enclosing_symbols(at.line).iter().map(|s| s.name.clone()));
             let selected = editor.selected_text(cx).chars().count();

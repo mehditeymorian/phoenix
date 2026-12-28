@@ -444,7 +444,8 @@ impl Index {
                 }
                 if !container.is_empty() {
                     match crate::fuzzy::matches(container, l.shard.symbol_container(symbol)) {
-                        Some((extra, _)) => score += extra,
+                        // Enough to order by type, never enough to beat a file with that exact name.
+                        Some((extra, _)) => score += extra / 20,
                         None => continue,
                     }
                 }
@@ -837,6 +838,23 @@ pub fn watch(root: &Path, on_change: impl Fn(Vec<PathBuf>) + Send + 'static) -> 
     Ok(watcher)
 }
 
+/// Hands memory that indexing used and freed back to the system, instead of keeping it for later.
+pub fn release_memory() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: a null zone means all zones, and a goal of zero means as much as possible.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: only trims free memory.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// Whether a path is ignored by the project's top-level rules.
 pub struct Ignored(ignore::gitignore::Gitignore);
 
@@ -850,5 +868,54 @@ impl Ignored {
 
     pub fn matches(&self, path: &Path, is_dir: bool) -> bool {
         path.strip_prefix(self.0.path()).is_ok() && self.0.matched_path_or_any_parents(path, is_dir).is_ignore()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(name: &str, files: &[(&str, &str)]) -> (PathBuf, Arc<Index>) {
+        let root = std::env::temp_dir().join(format!("kargah-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (path, text) in files {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let index = Index::open(&root, Registry::open());
+        index.refresh().unwrap();
+        (root, index)
+    }
+
+    fn find(index: &Index, pattern: &str, regex: bool, unsaved: &HashMap<String, String>) -> Vec<(String, u32)> {
+        let query = TextQuery { pattern: pattern.into(), regex, ..Default::default() };
+        index.search(&query, unsaved, 100, &AtomicBool::new(false)).unwrap().0.into_iter().map(|h| (h.path, h.line)).collect()
+    }
+
+    #[test]
+    fn follows_changes_and_unsaved_text() {
+        let (root, index) = project("changes", &[("a.txt", "alpha beta\ngamma"), ("sub/b.txt", "delta"), (".gitignore", "skip\n"), ("skip/c.txt", "alpha")]);
+        let none = HashMap::new();
+        assert_eq!(find(&index, "GAMMA", false, &none), [("a.txt".into(), 1)]);
+        assert_eq!(find(&index, "al.ha", true, &none), [("a.txt".into(), 0)]);
+        assert_eq!(index.find_files("b.txt", 5)[0].path, "sub/b.txt");
+        // Edited, created and deleted files.
+        std::fs::write(root.join("a.txt"), "epsilon!").unwrap();
+        std::fs::write(root.join("new.txt"), "alpha again").unwrap();
+        std::fs::remove_file(root.join("sub/b.txt")).unwrap();
+        index.update(&[root.join("a.txt"), root.join("new.txt"), root.join("sub/b.txt")]).unwrap();
+        assert_eq!(find(&index, "alpha", false, &none), [("new.txt".into(), 0)]);
+        assert!(find(&index, "delta", false, &none).is_empty());
+        // What is on screen wins over what is on disk.
+        let unsaved = HashMap::from([("a.txt".to_string(), "one\ndelta".to_string())]);
+        assert_eq!(find(&index, "delta", false, &unsaved), [("a.txt".into(), 1)]);
+        assert!(find(&index, "epsilon", false, &unsaved).is_empty());
+        // A second start reads the same index from disk.
+        drop(index);
+        let again = Index::open(&root, Registry::open());
+        assert_eq!(find(&again, "alpha", false, &none), [("new.txt".into(), 0)]);
+        assert_eq!(again.refresh().unwrap().indexed, 0);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

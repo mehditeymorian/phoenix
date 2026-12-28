@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<key>CFBundleName</key><string>Kargah</string>
+	<key>CFBundleDisplayName</key><string>Kargah</string>
+	<key>CFBundleIdentifier</key><string>dev.kargah.Kargah</string>
+	<key>CFBundleExecutable</key><string>kargah</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+	<key>CFBundleVersion</key><string>@VERSION@</string>
+	<key>LSMinimumSystemVersion</key><string>13.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+	<key>LSArchitecturePriority</key><array><string>arm64</string></array>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+	<key>CFBundleDocumentTypes</key><array>
+		<dict>
+			<key>CFBundleTypeName</key><string>Source code</string>
+			<key>CFBundleTypeRole</key><string>Editor</string>
+			<key>LSHandlerRank</key><string>Alternate</string>
+			<key>CFBundleTypeExtensions</key><array><string>go</string><string>rs</string><string>py</string><string>js</string><string>ts</string><string>tsx</string><string>jsx</string><string>json</string><string>toml</string><string>yaml</string><string>yml</string><string>md</string><string>html</string><string>css</string><string>sh</string><string>c</string><string>h</string><string>cpp</string><string>java</string><string>rb</string><string>sql</string><string>swift</string><string>kt</string><string>lua</string><string>proto</string><string>zig</string><string>tf</string><string>txt</string></array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key><string>Folder</string>
+			<key>CFBundleTypeRole</key><string>Editor</string>
+			<key>LSHandlerRank</key><string>Alternate</string>
+			<key>LSItemContentTypes</key><array><string>public.folder</string></array>
+		</dict>
+	</array>
+</dict></plist>
