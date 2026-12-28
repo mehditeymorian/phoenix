@@ -13,7 +13,7 @@ actions!(
         AgentTool, ToggleBreakpoint, Resume, StepOver, StepInto, StepOut, SplitRight, ToggleTheme, AskAgent, HideTools, LanguagePacks, Engines,
         BiggerText, SmallerText, NewTerminal, SelectInProject, Fetch, MergeBranch, RebaseBranch, Stash, Unstash, ResolveConflicts, CompareWithBranch,
         CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview, DatabaseTool, PluginsPage, ProfileSelected, OpenProfile, RunCoverage, ClearMarks,
-        AttachToProcess, RunToCursor, EditBreakpoint, MuteBreakpoints, EvaluateExpression, IndexActivity, PauseIndexing, CheckUpdates, ManageProjects, NextProject
+        AttachToProcess, RunToCursor, EditBreakpoint, MuteBreakpoints, EvaluateExpression, IndexActivity, PauseIndexing, CheckUpdates, ManageProjects, NextProject, LocalHistory, ToggleBookmark, Bookmarks, RecentLocations, PasteFromHistory, Scratch, Todos, PeekDefinition, WriteCommitMessage, EditWithAgent, ExplainWithAgent, ReviewWithAgent, FixRunWithAgent
     ]
 );
 
@@ -29,6 +29,11 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "Navigate", "Go to Symbol", GoToSymbol;
         "Navigate", "Find Action", FindAction;
         "Navigate", "Recent Files", RecentFiles;
+        "Navigate", "Recent Locations", RecentLocations;
+        "Navigate", "Toggle Bookmark", ToggleBookmark;
+        "Navigate", "Bookmarks", Bookmarks;
+        "Navigate", "TODO Comments", Todos;
+        "Navigate", "Peek at Declaration", PeekDefinition;
         "Navigate", "File Structure", FileStructure;
         "Navigate", "Go to Declaration", GoToDeclaration;
         "Navigate", "Go to Implementation", GoToImplementation;
@@ -52,6 +57,8 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "Edit", "Duplicate Line or Selection", editor::Duplicate;
         "Edit", "Delete Line", editor::DeleteLine;
         "Edit", "Join Lines", editor::JoinLines;
+        "Edit", "Sort Lines", editor::SortLines;
+        "Edit", "Paste from History", PasteFromHistory;
         "Edit", "Move Line Up", editor::MoveLineUp;
         "Edit", "Move Line Down", editor::MoveLineDown;
         "Edit", "Comment with Line Comment", editor::ToggleComment;
@@ -108,6 +115,11 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "Database", "Query History", database::QueryHistory;
         "Database", "Send Changes to the Database", database::SubmitChanges;
         "Agent", "Ask Agent About Selection", AskAgent;
+        "Agent", "Change Lines with Agent", EditWithAgent;
+        "Agent", "Explain with Agent", ExplainWithAgent;
+        "Agent", "Write Commit Message with Agent", WriteCommitMessage;
+        "Agent", "Review Changes with Agent", ReviewWithAgent;
+        "Agent", "Fix the Failed Run with Agent", FixRunWithAgent;
         "View", "Project", ProjectTool;
         "View", "Commit Window", CommitTool;
         "View", "Structure", StructureTool;
@@ -141,6 +153,8 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "File", "Next Project Window", NextProject;
         "File", "Open Folder", OpenFolder;
         "File", "Open File", OpenFile;
+        "File", "Scratch Files", Scratch;
+        "File", "Local History", LocalHistory;
         "File", "Save", Save;
         "File", "Save All", SaveAll;
         "File", "Close Tab", CloseTab;
@@ -420,6 +434,7 @@ fn built_in() -> Vec<KeyBinding> {
         KeyBinding::new("alt-f12", TerminalTool, None),
         KeyBinding::new(cmd!("i"), AgentTool, None),
         KeyBinding::new(cmd!("shift-i"), AskAgent, None),
+        KeyBinding::new(cmd!("\\"), EditWithAgent, code),
         KeyBinding::new(cmd!("f8"), ToggleBreakpoint, code),
         KeyBinding::new(cmd!("alt-r"), Resume, None),
         KeyBinding::new("f9", Resume, None),
@@ -428,6 +443,13 @@ fn built_in() -> Vec<KeyBinding> {
         KeyBinding::new("shift-f8", StepOut, None),
         KeyBinding::new("alt-f9", RunToCursor, None),
         KeyBinding::new("alt-f8", EvaluateExpression, None),
+        KeyBinding::new(cmd!("shift-e"), RecentLocations, None),
+        KeyBinding::new(cmd!("shift-v"), PasteFromHistory, code),
+        KeyBinding::new(cmd!("shift-n"), Scratch, None),
+        KeyBinding::new(cmd!("y"), PeekDefinition, code),
+        KeyBinding::new("alt-space", PeekDefinition, code),
+        KeyBinding::new("f11", ToggleBookmark, code),
+        KeyBinding::new("shift-f11", Bookmarks, None),
         KeyBinding::new(cmd!("alt-p"), ManageProjects, None),
         KeyBinding::new(cmd!("alt-`"), NextProject, None),
         KeyBinding::new(cmd!("enter"), crate::projects::OpenInNewWindow, Some("Projects")),

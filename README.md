@@ -10,10 +10,24 @@ It aims for the cohesion of the JetBrains IDEs without one app per language and 
 
 **Status: early.** It is usable on real projects, and it has rough edges. See [what is missing](#what-is-missing).
 
+## Install
+
+On a Mac with Apple silicon:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mehditeymorian/phoenix/main/tools/install | bash
+```
+
+While this repository is private, use GitHub's own tool: `gh api repos/mehditeymorian/phoenix/contents/tools/install -H 'Accept: application/vnd.github.raw' | bash`.
+
+The disk image under [Releases](https://github.com/mehditeymorian/phoenix/releases) works too, but Phoenix is not notarised by Apple, so macOS refuses it once when it comes from a browser: allow it under System Settings, Privacy & Security. Later versions install from inside the app and open without asking.
+
 ## What it does
 
 - **Search Everywhere** (Shift twice): files, types, symbols and actions in one list.
-- **Navigation**: declaration, implementation, usages, file structure, recent files, back and forward.
+- **Navigation**: declaration, implementation, usages, file structure, recent files and places, bookmarks, TODO comments, back and forward. Peek at a declaration without leaving, and see the block you are in at the top.
+- **Projects**: every project with its branch, in one list. Switch in place, open a second window, or clone.
+- **Nothing lost**: files save by themselves, and Local History keeps a week of versions of each, with or without Git.
 - **Editing**: completion, parameter hints, quick documentation, multiple carets, syntax-aware selection, folding, rename, quick fixes, formatting on save.
 - **Find in Files** with a live, editable preview. Unsaved text is searched too.
 - **Run**: finds `main` functions, tests, npm scripts and make targets by itself.
@@ -30,7 +44,7 @@ It aims for the cohesion of the JetBrains IDEs without one app per language and 
 - **Agents**: any program that speaks the [Agent Client Protocol](https://agentclientprotocol.com), such as Claude, Codex, Gemini CLI, Copilot or OpenCode.
 - **Quick look**: `phoenix file.go:42` opens a file at once, with no project and no index.
 
-Shortcuts follow the IntelliJ macOS keymap.
+Shortcuts follow the IntelliJ macOS keymap, or VS Code's. Every one can be changed in Settings.
 
 ## How it stays light
 
@@ -61,6 +75,8 @@ Phoenix contains no model, prompts or keys. It gives the agent you already use w
 claude mcp add phoenix -- phoenix mcp /path/to/project
 ```
 
+Your agent also writes commit messages, changes or explains selected lines, and takes over a failed run. Those small requests go to a session that may not run commands or touch files: only its text comes back.
+
 Edits go through open editors, so they can be undone. Agents that offer an ask-first mode are started in it. A snapshot is taken before the first prompt, and *Undo all* returns to it.
 
 ## Build
@@ -80,7 +96,7 @@ tools/bundle-macos                       # dist/Phoenix.app
 GitHub Actions tests every push on Linux, and opens the app there to use nearly every command once ([`tools/smoke`](tools/smoke)). For a release, change `version` in `Cargo.toml`, commit it with `Cargo.lock`, then push a tag with the same number:
 
 ```sh
-git tag v0.4.1 && git push origin v0.4.1
+git tag v0.5.0 && git push origin v0.5.0
 ```
 
 A Mac then builds the app and its disk image, installs Phoenix from that image and opens it. Only if its window stays up, and the tests pass, is the release published. The steps are in [`tools/ci`](tools/ci); [`tools/dmg`](tools/dmg) makes the image.

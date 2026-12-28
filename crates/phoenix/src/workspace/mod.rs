@@ -1,11 +1,13 @@
 //! The window: editors in the middle, tool windows around them, popups above.
 //! `navigate` holds the commands, `view` draws.
+mod assist;
 mod care;
 mod data;
 mod debug;
 mod git;
 pub mod layout;
 mod navigate;
+pub mod places;
 mod plugin;
 mod switch;
 mod tools;
@@ -168,6 +170,11 @@ pub struct Workspace {
     toast: Option<(String, bool)>,
     toast_timer: Task<()>,
     autosave: Task<()>,
+    /// What a quiet request to the agent is doing, while it runs.
+    assisting: Option<String>,
+    assist: Task<()>,
+    /// Where text was changed, the latest last.
+    edits: Vec<(PathBuf, Position)>,
     history: Vec<(PathBuf, Position)>,
     history_at: usize,
     pub recent: Vec<PathBuf>,
@@ -216,6 +223,8 @@ impl Workspace {
         let weak = cx.entity().downgrade();
         cx.subscribe_in(&project, window, Self::on_project_event).detach();
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
+        // Any key between two taps of Shift means it was held for that key, as in Shift+Down.
+        cx.observe_keystrokes(|this, _, _, _| (this.shift_down, this.shift_tap) = (None, None)).detach();
         // When the focused field goes away with its panel, shortcuts would have nowhere to go.
         cx.on_focus_lost(window, |this, window, cx| {
             let focus = match &this.overlay {
@@ -287,6 +296,9 @@ impl Workspace {
             toast: None,
             toast_timer: Task::ready(()),
             autosave: Task::ready(()),
+            assisting: None,
+            assist: Task::ready(()),
+            edits: Vec::new(),
             history: Vec::new(),
             history_at: 0,
             recent: Vec::new(),
@@ -503,6 +515,13 @@ impl Workspace {
         match event {
             EditorEvent::Changed => {
                 self.save_soon(cx);
+                if let Some(path) = path.filter(|_| editor.read(cx).buffer.read(cx).is_dirty()) {
+                    let at = editor.read(cx).position(cx);
+                    self.edits.retain(|(p, old)| *p != path || old.line.abs_diff(at.line) > 3);
+                    self.edits.push((path, at));
+                    let extra = self.edits.len().saturating_sub(60);
+                    self.edits.drain(..extra);
+                }
                 for tab in self.panes.iter_mut().flat_map(|p| &mut p.tabs) {
                     if let Tab::Editor { editor: e, preview, .. } = tab
                         && e == editor

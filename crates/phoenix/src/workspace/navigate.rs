@@ -256,6 +256,8 @@ impl Workspace {
                 let message = problem.message.clone();
                 extra.push(item(glyph("agent"), format!("Fix with {name}"), message.clone(), Self::later(cx, move |w, window, cx| w.ask_agent(Some(format!("Fix this problem: {message}")), window, cx))));
             }
+            extra.push(item(glyph("agent"), format!("Change these lines with {name}…"), "", Self::later(cx, |w, window, cx| w.edit_with_agent(window, cx))));
+            extra.push(item(glyph("agent"), format!("Explain with {name}"), "", Self::later(cx, |w, _, cx| w.explain_with_agent(cx))));
             extra.push(item(glyph("agent"), format!("Ask {name} about this"), "", Self::later(cx, |w, window, cx| w.ask_agent(None, window, cx))));
         }
         let session = self.project.update(cx, |p, cx| p.session(&buffer, true, cx));

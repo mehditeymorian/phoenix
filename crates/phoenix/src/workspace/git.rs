@@ -297,7 +297,7 @@ impl Workspace {
     // ---------------------------------------------------------------- comparing
 
     #[allow(clippy::too_many_arguments)]
-    fn show_texts(&mut self, title: String, full: PathBuf, old: String, new: String, live: Option<Entity<crate::buffer::Buffer>>, committing: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_texts(&mut self, title: String, full: PathBuf, old: String, new: String, live: Option<Entity<crate::buffer::Buffer>>, committing: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.project.clone();
         let view = cx.new(|cx| {
             let mut view = DiffView::new(title, full, old, new, live, &project, cx);

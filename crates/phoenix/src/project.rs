@@ -76,6 +76,8 @@ pub struct Project {
     buffers: HashMap<PathBuf, WeakEntity<Buffer>>,
     pub diagnostics: BTreeMap<PathBuf, Vec<Diagnostic>>,
     pub breakpoints: Breakpoints,
+    /// Lines worth finding again, zero-based.
+    pub bookmarks: BTreeMap<PathBuf, std::collections::BTreeSet<u32>>,
     /// Every breakpoint is ignored for now.
     pub muted: bool,
     /// Where Run to Cursor should stop, once.
@@ -107,6 +109,8 @@ impl EventEmitter<ProjectEvent> for Project {}
 struct SavedDebug {
     breakpoints: Vec<(PathBuf, BTreeMap<u32, Breakpoint>)>,
     watches: Vec<String>,
+    #[serde(default)]
+    bookmarks: Vec<(PathBuf, std::collections::BTreeSet<u32>)>,
 }
 
 fn debug_file(root: &Path) -> PathBuf {
@@ -223,6 +227,7 @@ impl Project {
             buffers: HashMap::new(),
             diagnostics: BTreeMap::new(),
             breakpoints: Breakpoints::new(),
+            bookmarks: BTreeMap::new(),
             muted: false,
             cursor_stop: None,
             filters: Vec::new(),
@@ -249,6 +254,7 @@ impl Project {
             project.ignored = Some(Arc::new(Ignored::new(&root)));
             if let Some(saved) = std::fs::read_to_string(debug_file(&root)).ok().and_then(|t| serde_json::from_str::<SavedDebug>(&t).ok()) {
                 project.breakpoints = saved.breakpoints.into_iter().filter(|b| b.0.exists()).collect();
+                project.bookmarks = saved.bookmarks.into_iter().filter(|b| b.0.exists()).collect();
                 project.watches = saved.watches;
             }
             project.open_index(root, cx);
@@ -317,6 +323,8 @@ impl Project {
         let Some(index) = self.index.clone() else { return };
         let packs = self.packs.clone();
         let progress = index.clone();
+        let tidy = index.root.clone();
+        cx.background_executor().spawn(async move { phoenix_core::history::tidy(&tidy) }).detach();
         self._tasks.push(cx.spawn(async move |this, cx| {
             let work = cx.background_executor().spawn(async move {
                 index::background_priority();
@@ -485,6 +493,12 @@ impl Project {
             BufferEvent::Edited(_) => {
                 // Breakpoints stay on their lines of code, not on their line numbers.
                 let moves = buffer.update(cx, |b, _| std::mem::take(&mut b.moves));
+                if !moves.is_empty() && let Some(lines) = self.bookmarks.get_mut(&path) {
+                    for (after, by) in &moves {
+                        *lines = lines.iter().map(|l| if l > after { (*l as i64 + by).max(*after as i64) as u32 } else { *l }).collect();
+                    }
+                    self.save_debug();
+                }
                 if !moves.is_empty() && let Some(lines) = self.breakpoints.get_mut(&path) {
                     for (after, by) in moves {
                         *lines = std::mem::take(lines).into_iter().map(|(line, b)| (if line > after { (line as i64 + by).max(after as i64) as u32 } else { line }, b)).collect();
@@ -866,8 +880,21 @@ impl Project {
 
     pub fn save_debug(&self) {
         let Some(root) = &self.root else { return };
-        let saved = SavedDebug { breakpoints: self.breakpoints.clone().into_iter().collect(), watches: self.watches.clone() };
+        let saved = SavedDebug { breakpoints: self.breakpoints.clone().into_iter().collect(), watches: self.watches.clone(), bookmarks: self.bookmarks.clone().into_iter().collect() };
         let _ = std::fs::write(debug_file(root), serde_json::to_string(&saved).unwrap_or_default());
+    }
+
+    pub fn toggle_bookmark(&mut self, path: &Path, line: u32, cx: &mut Context<Self>) {
+        let lines = self.bookmarks.entry(path.to_path_buf()).or_default();
+        if !lines.remove(&line) {
+            lines.insert(line);
+        }
+        if lines.is_empty() {
+            self.bookmarks.remove(path);
+        }
+        self.save_debug();
+        cx.emit(ProjectEvent::Debug);
+        cx.notify();
     }
 
     /// The debugger looks at the program on every pass of these, which slows it down a lot.

@@ -669,6 +669,9 @@ impl Workspace {
             .when(!is_run, |d| d.child(icon_button("new-terminal", "plus", "New terminal", cx).on_click(cx.listener(|this, _, window, cx| this.new_terminal(None, window, cx)))))
             .child(div().flex_1())
             .children(status.map(|s| div().px(px(8.)).text_size(px(12.)).text_color(theme.muted).child(s)))
+            .when(is_run && current.read(cx).exited.is_some_and(|c| c != 0) && self.agent.read(cx).chosen().is_some(), |d| {
+                d.child(button("fix-run", "Fix with agent", false, cx).h(px(24.)).text_size(px(12.)).on_click(cx.listener(|this, _, window, cx| this.fix_run_with_agent(window, cx))))
+            })
             .when(is_run, |d| {
                 d.child(icon_button("again", "refresh", "Run again", cx).on_click(cx.listener(|this, _, window, cx| {
                     let title = this.runs[this.run].read(cx).title.clone();
@@ -781,6 +784,9 @@ impl Workspace {
             .children(self.plugins.read(cx).status().into_iter().map(|s| div().flex_none().child(s)).collect::<Vec<_>>())
             .children(missing.map(|name| {
                 div().id("missing").flex_none().cursor_pointer().text_color(theme.warning).child(format!("{name} is not installed")).on_click(cx.listener(|this, _, window, cx| this.install_server(window, cx)))
+            }))
+            .children(self.assisting.clone().map(|text| {
+                div().id("assisting").flex().flex_none().items_center().gap(px(5.)).cursor_pointer().text_color(theme.accent).tooltip(|_, cx| tooltip("Click to stop".into(), cx)).child(small_icon("agent", theme.accent).size(px(12.))).child(text).on_click(cx.listener(|this, _, _, cx| this.stop_assisting(cx)))
             }))
             .children(self.update_note(cx))
             .when(counts.0 + counts.1 + counts.2 > 0, |d| {
@@ -1115,6 +1121,19 @@ impl Workspace {
             };
             Themes => |t, w, cx| t.open_settings(Page::Themes, w, cx);
             LanguagePacks => |t, w, cx| t.open_settings(Page::Languages, w, cx);
+            WriteCommitMessage => |t, _w, cx| t.write_commit_message(cx);
+            EditWithAgent => |t, w, cx| t.edit_with_agent(w, cx);
+            ExplainWithAgent => |t, _w, cx| t.explain_with_agent(cx);
+            ReviewWithAgent => |t, w, cx| t.review_with_agent(w, cx);
+            FixRunWithAgent => |t, w, cx| t.fix_run_with_agent(w, cx);
+            LocalHistory => |t, w, cx| t.local_history(w, cx);
+            ToggleBookmark => |t, _w, cx| t.toggle_bookmark(cx);
+            Bookmarks => |t, w, cx| t.show_bookmarks(w, cx);
+            RecentLocations => |t, w, cx| t.recent_locations(w, cx);
+            PasteFromHistory => |t, w, cx| t.paste_from_history(w, cx);
+            Scratch => |t, w, cx| t.scratch(w, cx);
+            Todos => |t, _w, cx| t.show_todos(cx);
+            PeekDefinition => |t, _w, cx| t.peek_definition(cx);
             ManageProjects => |t, w, cx| t.show_projects(w, cx);
             NextProject => |t, w, cx| t.next_project(w, cx);
             CheckUpdates => |t, w, cx| t.check_updates(w, cx);

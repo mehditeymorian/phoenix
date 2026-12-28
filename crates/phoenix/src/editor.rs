@@ -18,7 +18,7 @@ actions!(
         Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, WordLeft, WordRight, SelectWordLeft, SelectWordRight, LineStart,
         LineEnd, SelectLineStart, SelectLineEnd, DocStart, DocEnd, SelectDocStart, SelectDocEnd, PageUp, PageDown, SelectAll, Backspace, Delete,
         DeleteWordLeft, DeleteWordRight, DeleteToLineStart, DeleteLine, Newline, NewlineBelow, NewlineAbove, Tab, Outdent, Undo, Redo, Copy, Cut,
-        Paste, Duplicate, MoveLineUp, MoveLineDown, JoinLines, ToggleComment, ExtendSelection, ShrinkSelection, SelectNextOccurrence,
+        Paste, Duplicate, MoveLineUp, MoveLineDown, JoinLines, SortLines, ToggleComment, ExtendSelection, ShrinkSelection, SelectNextOccurrence,
         SelectAllOccurrences, AddCaretAbove, AddCaretBelow, Escape, Complete, QuickDoc, ParameterInfo, NextProblem, PreviousProblem, NextChange,
         PreviousChange, ToggleFold, FoldAll, UnfoldAll, MatchingBrace, ToggleCase
     ]
@@ -822,11 +822,13 @@ impl Editor {
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let (text, _) = self.copy_text(cx);
+        crate::workspace::places::Clips::add(&text, cx);
         cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         let (text, line) = self.copy_text(cx);
+        crate::workspace::places::Clips::add(&text, cx);
         cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
         if line {
             self.delete_line(&DeleteLine, window, cx);
@@ -1481,6 +1483,23 @@ impl Editor {
             .on_action(cx.listener(Self::duplicate))
             .on_action(cx.listener(|this, _: &MoveLineUp, _, cx| this.move_lines(false, cx)))
             .on_action(cx.listener(|this, _: &MoveLineDown, _, cx| this.move_lines(true, cx)))
+            .on_action(cx.listener(|this, _: &SortLines, _, cx| {
+                let buffer = this.buffer.read(cx);
+                let range = this.selections.last().map_or(0..0, |s| s.range());
+                // Without a selection, the block of lines around the caret.
+                let (mut from, mut to) = (buffer.line_of(range.start), buffer.line_of(range.end.max(range.start + 1) - 1));
+                if range.is_empty() {
+                    while from > 0 && !buffer.line(from - 1).trim().is_empty() { from -= 1 }
+                    while to + 1 < buffer.line_count() && !buffer.line(to + 1).trim().is_empty() { to += 1 }
+                }
+                let mut lines: Vec<String> = (from..=to).map(|l| buffer.line(l).to_string()).collect();
+                let sorted = lines.is_sorted();
+                // A second time turns it round.
+                if sorted { lines.reverse() } else { lines.sort() }
+                let span = buffer.line_range(from).start..buffer.line_range(to).end;
+                let results = this.replace(vec![(span, lines.join("\n"))], false, cx);
+                this.select(results.iter().map(|r| Selection { anchor: r.start, head: r.end, ..Selection::caret(r.end) }).collect(), Reveal::Fit, cx);
+            }))
             .on_action(cx.listener(|this, _: &JoinLines, _, cx| {
                 let buffer = this.buffer.read(cx);
                 let line = buffer.line_of(this.head());

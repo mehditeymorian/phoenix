@@ -1,0 +1,56 @@
+#!/bin/bash
+# Installs the newest Phoenix in Applications.
+#
+#   curl -fsSL https://raw.githubusercontent.com/mehditeymorian/phoenix/main/tools/install | bash
+#
+# While the repository is private, with GitHub's own tool instead:
+#
+#   gh api repos/mehditeymorian/phoenix/contents/tools/install -H 'Accept: application/vnd.github.raw' | bash
+#
+# Phoenix is not notarised by Apple. macOS refuses such an app when a browser downloaded it, because browsers mark
+# their downloads. This way there is no mark, so the app opens normally. The download is compared with the checksum
+# GitHub publishes for it.
+set -euo pipefail
+
+repository=mehditeymorian/phoenix
+target=${PHOENIX_APPLICATIONS:-/Applications}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+fail() { echo "phoenix: $*" >&2; exit 1; }
+[ "$(uname -sm)" = "Darwin arm64" ] || fail "this needs a Mac with Apple silicon"
+
+latest=${PHOENIX_UPDATES:-https://api.github.com/repos/$repository/releases/latest}
+if curl -fsSL "$latest" -o "$work/release.json" 2>/dev/null; then
+  private=
+elif command -v gh >/dev/null && gh api "repos/$repository/releases/latest" > "$work/release.json" 2>/dev/null; then
+  private=1
+else
+  fail "cannot read the releases. The repository is private: install GitHub's gh and run 'gh auth login' first."
+fi
+
+# plutil reads JSON and is on every Mac.
+field() { plutil -extract "$1" raw -o - "$work/release.json" 2>/dev/null; }
+version=$(field tag_name)
+index=0
+while name=$(field "assets.$index.name"); do
+  case $name in *macos-arm64.zip) break ;; esac
+  index=$((index + 1))
+done
+[ -n "${name:-}" ] || fail "$version has no Mac app"
+sum=$(field "assets.$index.digest") || fail "$version has no checksum"
+
+echo "Downloading Phoenix ${version#v}"
+if [ -n "$private" ]; then
+  gh release download "$version" --repo "$repository" --pattern "$name" --dir "$work"
+else
+  curl -fL --progress-bar "$(field "assets.$index.browser_download_url")" -o "$work/$name"
+fi
+echo "${sum#sha256:}  $work/$name" | shasum -a 256 -c - >/dev/null || fail "the download is damaged"
+ditto -x -k "$work/$name" "$work/new"
+codesign --verify --deep --strict "$work/new/Phoenix.app"
+if pgrep -qx phoenix; then echo "Phoenix is running. Restart it afterwards."; fi
+rm -rf "$target/Phoenix.app"
+ditto "$work/new/Phoenix.app" "$target/Phoenix.app"
+echo "Phoenix ${version#v} is in $target"
+[ -n "${PHOENIX_NO_OPEN:-}" ] || open "$target/Phoenix.app"

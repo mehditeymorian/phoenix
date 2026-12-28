@@ -63,6 +63,11 @@ impl CommitPanel {
         (change.kind != ChangeKind::Untracked) != self.flipped.contains(&change.path)
     }
 
+    /// Paths ticked for the next commit.
+    pub fn chosen(&self, cx: &App) -> Vec<String> {
+        self.project.read(cx).git.changes.iter().filter(|c| self.takes(c)).map(|c| c.path.clone()).collect()
+    }
+
     fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
         let changes = &self.project.read(cx).git.changes;
         let paths: Vec<String> = changes.iter().filter(|c| self.takes(c)).map(|c| c.path.clone()).collect();
@@ -360,6 +365,12 @@ impl Render for CommitPanel {
                         if ready {
                             this.commit(true, window, cx)
                         }
+                    })))
+                    .child(icon_button("write-message", "agent", "Write the message with your agent", cx).on_click(cx.listener(|this, _, _, cx| {
+                        let weak = this.workspace.clone();
+                        cx.defer(move |cx| {
+                            let _ = weak.update(cx, |w, cx| w.write_commit_message(cx));
+                        });
                     })))
                     .child(
                         div()

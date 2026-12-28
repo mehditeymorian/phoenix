@@ -15,7 +15,7 @@ import tempfile
 import time
 
 # These leave the app, wait for another program, or need the network.
-SKIP = {"Quit", "Close Window", "Open Folder", "Open File", "Push", "Update Project", "Fetch", "Hide Phoenix"}
+SKIP = {"Quit", "Close Window", "Open Folder", "Open File", "Push", "Update Project", "Fetch", "Hide Phoenix", "Check for Updates"}
 binary, packs = (str(pathlib.Path(p).resolve()) for p in sys.argv[1:3])
 source = pathlib.Path(__file__).resolve().parent.parent
 listed = re.findall(r'^        "[A-Z]\w+", "([^"]+)", [\w:]+;', (source / "crates/phoenix/src/keymap.rs").read_text(), re.M)

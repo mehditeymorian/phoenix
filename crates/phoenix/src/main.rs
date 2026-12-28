@@ -42,7 +42,8 @@ const HELP: &str = "Phoenix, a native IDE
   phoenix mcp <folder>      serve a project's index to an agent over MCP
   phoenix packs             list language packs
   phoenix packs add <id|folder>
-  phoenix packs remove <id>";
+  phoenix packs remove <id>
+  phoenix update            install the newest version (--check only looks, --again reinstalls)";
 
 type Target = (PathBuf, Option<Position>);
 
@@ -52,6 +53,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("mcp") => return finish(phoenix_core::mcp::run_stdio(args.get(1).map_or(".", String::as_str).as_ref())),
         Some("packs") => return finish(packs(&args[1..])),
+        Some("update") => return finish(update(args.get(1).map_or("", String::as_str))),
         Some("--help" | "-h" | "help") => return println!("{HELP}"),
         Some("--version" | "-V") => return println!("phoenix {}", env!("CARGO_PKG_VERSION")),
         _ => {}
@@ -203,6 +205,21 @@ fn open(root: Option<PathBuf>, over: Option<Entity<project::Project>>, files: Ve
         }
     })
     .detach();
+}
+
+fn update(how: &str) -> anyhow::Result<()> {
+    use phoenix_core::update;
+    let release = update::latest()?;
+    let newer = update::is_newer(&release);
+    if how == "--check" || !(newer || how == "--again") {
+        println!("Phoenix {}{}", release.version, if newer { format!(" is available. You have {}.", update::VERSION) } else { " is the newest version.".into() });
+        return Ok(());
+    }
+    let app = update::bundle().ok_or_else(|| anyhow::anyhow!("this copy is not an app that can be replaced"))?;
+    println!("Downloading Phoenix {}…", release.version);
+    update::install(&release, &app)?;
+    println!("Phoenix {} is in {}. A running Phoenix changes over when it restarts.", release.version, app.display());
+    Ok(())
 }
 
 fn packs(args: &[String]) -> anyhow::Result<()> {

@@ -7,7 +7,7 @@ use crate::theme::Theme;
 use crate::ui::{icon, popup};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use phoenix_core::lsp::Severity;
+use phoenix_core::lsp::{Position, Severity};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -133,6 +133,8 @@ pub struct Prepared {
     gutter: Hitbox,
     stripe: Hitbox,
     content_height: f32,
+    /// Headers of the blocks that begin above the window, outermost first: (line, its text).
+    sticky: Vec<(u32, ShapedLine)>,
 }
 
 
@@ -281,6 +283,32 @@ impl Element for EditorElement {
             }
         }
         let text_left = bounds.left() + gutter_width;
+        let mut sticky = Vec::new();
+        if code && rows_visible > 12 && rows.len() > 6 {
+            // The lines they cover are not visible either, so look again below them until nothing changes.
+            let mut headers: Vec<u32> = Vec::new();
+            loop {
+                let line = rows[headers.len()].line;
+                let next: Vec<u32> = buffer.enclosing_symbols(line).iter().map(|s| s.line).filter(|l| *l < line).take(3).collect();
+                if next.len() <= headers.len() {
+                    break;
+                }
+                headers = next;
+            }
+            for line in headers {
+                let range = buffer.line_range(line as usize);
+                let shown = Shown::new(&buffer.text()[range.clone()], &[], tab);
+                let mut painter = Painter::new(&shown.text, theme.text);
+                for (span, style) in buffer.highlight(range.clone()) {
+                    let (from, to) = (span.start.max(range.start), span.end.min(range.end));
+                    if from < to {
+                        painter.color(shown.shown(from - range.start, true)..shown.shown(to - range.start, false), theme.code(style));
+                    }
+                }
+                let runs = painter.runs(&base);
+                sticky.push((line, window.text_system().shape_line(shown.text.clone().into(), font_size, &runs, None)));
+            }
+        }
         let layout = Rc::new(Layout { bounds, text_left, line_height, char_width, tab, rows_visible, first_row, scroll, rows });
         let gutter_box = Bounds::from_corners(bounds.origin, point(text_left, bounds.bottom()));
         let stripe_box = Bounds::from_corners(point(bounds.right() - px(STRIPE), bounds.top()), bounds.bottom_right());
@@ -289,7 +317,7 @@ impl Element for EditorElement {
         let stripe = window.insert_hitbox(if code { stripe_box } else { Bounds::default() }, HitboxBehavior::Normal);
         let kept = layout.clone();
         self.editor.update(cx, |editor, _| editor.layout = Some(kept));
-        Prepared { layout, text_box, gutter, stripe, content_height }
+        Prepared { layout, text_box, gutter, stripe, content_height, sticky }
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), prepared: &mut Prepared, window: &mut Window, cx: &mut App) {
@@ -314,6 +342,7 @@ impl Element for EditorElement {
             });
             if self.editor.read(cx).mode == Mode::Code {
                 self.paint_gutter(&layout, &theme, window, cx);
+                self.paint_sticky(&layout, &prepared.sticky, &theme, window, cx);
                 self.paint_stripe(&layout, prepared.content_height, &theme, window, cx);
             }
         });
@@ -481,6 +510,10 @@ impl EditorElement {
             _ => Default::default(),
         };
         let muted = editor.project.as_ref().and_then(|p| p.upgrade()).is_some_and(|p| p.read(cx).muted);
+        let marks = match (&editor.project, &buffer.path) {
+            (Some(project), Some(path)) => project.upgrade().and_then(|p| p.read(cx).bookmarks.get(path).cloned()).unwrap_or_default(),
+            _ => Default::default(),
+        };
         let current = buffer.line_of(editor.head()) as u32;
         let size_px = px(Settings::of(cx).font_size - 1.);
         let blame = editor.blame.as_ref();
@@ -496,6 +529,11 @@ impl EditorElement {
                     let run = TextRun { len: text.len(), font: font(UI_FONT), color: theme.muted, background_color: None, underline: None, strikethrough: None };
                     work.push((window.text_system().shape_line(text, px(11.), &[run], None), point(layout.bounds.left() + px(10.), top)));
                 }
+            }
+            if marks.contains(&row.line) {
+                // A ribbon at the edge, where neither numbers nor breakpoints are.
+                let ribbon = Bounds::new(point(layout.bounds.left() + px(6.), top + (layout.line_height - px(12.)) / 2.), size(px(6.), px(12.)));
+                window.paint_quad(quad(ribbon, Corners { top_left: px(1.5), top_right: px(1.5), bottom_left: px(3.), bottom_right: px(3.) }, theme.accent, px(0.), theme.accent, BorderStyle::Solid));
             }
             let breakpoint = breakpoints.get(&row.line);
             let set = breakpoint.is_some_and(|b| b.on && !muted);
@@ -556,6 +594,25 @@ impl EditorElement {
     }
 
     /// The scrollbar, carrying marks for problems and changes across the whole file.
+    fn paint_sticky(&self, layout: &Layout, sticky: &[(u32, ShapedLine)], theme: &Theme, window: &mut Window, cx: &mut App) {
+        if sticky.is_empty() {
+            return;
+        }
+        let bounds = layout.bounds;
+        let height = layout.line_height * sticky.len() as f32;
+        window.paint_quad(fill(Bounds::new(bounds.origin, size(bounds.size.width, height + px(2.))), theme.editor));
+        window.paint_quad(fill(Bounds::new(point(bounds.left(), bounds.top() + height + px(2.)), size(bounds.size.width, px(1.))), theme.border));
+        let small = px(Settings::of(cx).font_size - 1.);
+        for (i, (line, text)) in sticky.iter().enumerate() {
+            let top = bounds.top() + layout.line_height * i as f32;
+            let number: SharedString = (line + 1).to_string().into();
+            let run = TextRun { len: number.len(), font: code_font(), color: theme.faint, background_color: None, underline: None, strikethrough: None };
+            let number = window.text_system().shape_line(number, small, &[run], None);
+            let _ = number.paint(point(layout.text_left - px(40.) - number.width, top), layout.line_height, TextAlign::Left, None, window, cx);
+            let _ = text.paint(point(layout.text_left, top), layout.line_height, TextAlign::Left, None, window, cx);
+        }
+    }
+
     fn paint_stripe(&self, layout: &Layout, content: f32, theme: &Theme, window: &mut Window, cx: &mut App) {
         let editor = self.editor.read(cx);
         let buffer = editor.buffer.read(cx);
@@ -589,6 +646,7 @@ impl EditorElement {
         let (editor, layout) = (self.editor.clone(), prepared.layout.clone());
         let (text_box, gutter, stripe) = (prepared.text_box.clone(), prepared.gutter.clone(), prepared.stripe.clone());
         let content = prepared.content_height;
+        let headers: Vec<u32> = prepared.sticky.iter().map(|s| s.0).collect();
         let scroll_to = {
             let (editor, layout) = (editor.clone(), layout.clone());
             move |y: Pixels, cx: &mut App| {
@@ -611,6 +669,12 @@ impl EditorElement {
                 if stripe.is_hovered(window) {
                     window.prevent_default();
                     return jump(event.position.y, cx);
+                }
+                let above = (f32::from(event.position.y - layout.bounds.top()) / f32::from(layout.line_height)) as usize;
+                if let Some(line) = headers.get(above).copied() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return editor.update(cx, |e, cx| e.go_to(Position { line, column: 0 }, cx));
                 }
                 editor.update(cx, |e, cx| {
                     let buffer = e.buffer.read(cx);

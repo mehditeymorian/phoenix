@@ -14,8 +14,14 @@ Researched in December 2026.
 | Debugging | [Variables block stepping](https://youtrack.jetbrains.com/issue/GO-11137); profiling a normal run [took years to arrive](https://youtrack.jetbrains.com/issue/GO-7101) | Values load after the stop is shown. Any run can be profiled. A slow condition says that it is the slow part | 0.3 |
 | Indexing | [Nobody can tell why it re-indexes](https://news.ycombinator.com/item?id=48185188), and it takes every core | Says what changed and why, uses four threads at most, and can be paused. A new language reads only its own files | 0.4 |
 | Languages | [Choosing an interpreter](https://intellij-support.jetbrains.com/hc/en-us/community/posts/22672224105106-Python-Interpreter-Management-is-a-bit-of-a-mess) is a chore. Lighter editors [download programs without asking](https://github.com/zed-industries/zed/issues/12589) | The nearest `.venv` is used. Servers and debuggers are installed when you say so, after showing the command, and the version before stays | 0.4 |
+| Saving | GoLand saves by itself and trusts [Local History](https://www.jetbrains.com/help/go/local-history.html) to undo it, but clears that history on every update | The same pair. History survives updates, and saving by itself never reformats while you type | 0.5 |
+| Opening on a Mac | Apps that are not notarised are refused, and [Homebrew no longer helps](https://github.com/Homebrew/brew/issues/20755) | An install script and updates from inside the app, neither of which macOS refuses | 0.5 |
+
+Found in GoLand and added in 0.5: bookmarks, recent locations, TODO comments, paste from history, scratch files, quick definition, sticky lines, the problems widget, project switching, custom shortcuts.
 
 ## Later
+
+- From GoLand, not there yet: soft wrap, structural search, call hierarchy, an HTTP client, file watchers, run configurations you edit by hand.
 
 - Notarisation, which needs a paid Apple Developer account.
 - Coverage for Python and JavaScript, and a debugger for Node.

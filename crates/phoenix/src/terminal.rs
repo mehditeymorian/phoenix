@@ -177,10 +177,10 @@ impl Terminal {
         let _ = self.sender.send(Msg::Shutdown);
     }
 
-    #[cfg(test)]
+    /// Everything still in the scrollback, then the screen.
     pub fn contents(&self) -> String {
         let term = self.term.lock();
-        term.bounds_to_string(Cell::new(Line(0), Column(0)), Cell::new(Line(term.screen_lines() as i32 - 1), term.last_column()))
+        term.bounds_to_string(Cell::new(term.topmost_line(), Column(0)), Cell::new(Line(term.screen_lines() as i32 - 1), term.last_column()))
     }
 
     fn resize(&mut self, bounds: Bounds<Pixels>, cell: Size<Pixels>) {

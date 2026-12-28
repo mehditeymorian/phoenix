@@ -96,6 +96,10 @@ impl AgentPanel {
         }
     }
 
+    pub fn chosen(&self) -> Option<AgentSpec> {
+        self.spec.clone()
+    }
+
     pub fn name(&self) -> String {
         self.spec.as_ref().map_or("an agent".into(), |s| s.name.clone())
     }
@@ -229,6 +233,9 @@ impl AgentPanel {
             Event::Write { request, path, text } => {
                 let inside = self.project.read(cx).root.as_ref().is_some_and(|r| path.starts_with(r) && !path.components().any(|c| c.as_os_str() == ".."));
                 let result = if inside {
+                    if let (Some(root), Ok(old)) = (self.project.read(cx).root.clone(), std::fs::read_to_string(&path)) {
+                        phoenix_core::history::record(&root, &path, &old, "Before the agent's change");
+                    }
                     self.project.update(cx, |p, cx| p.write_file(&path, &text, cx))
                 } else {
                     Err(anyhow::anyhow!("only files inside the project can be written"))

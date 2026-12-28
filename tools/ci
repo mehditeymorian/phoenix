@@ -58,6 +58,7 @@ open_app() {
   export PHOENIX_CONFIG="$work/config" PHOENIX_CACHE="$work/cache"
   [ "$("$binary" --version)" = "phoenix $version" ]
   "$binary" packs add go
+  update_itself "$app" "$work"
   mkdir "$work/hello"
   printf 'module hello\n\ngo 1.24\n' > "$work/hello/go.mod"
   printf 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("Hello from Phoenix")\n}\n' > "$work/hello/main.go"
@@ -82,6 +83,31 @@ open_app() {
   fi
   echo "Phoenix $version opened on macOS $(sw_vers -productVersion)."
   kill "$pid"
+}
+
+# The app replaces itself, and the script installs it, from a release that exists only here. Neither may leave the
+# mark that makes macOS refuse an app.
+update_itself() {
+  local app=$1 feed="$2/feed" zip="Phoenix-$version-macos-arm64.zip" sum
+  mkdir -p "$feed/Applications"
+  cp "out/$zip" "$feed/"
+  sum=$(shasum -a 256 "$feed/$zip" | cut -d' ' -f1)
+  printf '{"tag_name":"v%s","body":"","html_url":"","assets":[{"name":"%s","browser_download_url":"file://%s","digest":"sha256:%s"}]}' \
+    "$version" "$zip" "$feed/$zip" "$sum" > "$feed/latest.json"
+  export PHOENIX_UPDATES="file://$feed/latest.json"
+  touch "$app/Contents/old"
+  "$app/Contents/MacOS/phoenix" update --again
+  if [ -e "$app/Contents/old" ]; then echo "::error::The app did not replace itself."; exit 1; fi
+  PHOENIX_APPLICATIONS="$feed/Applications" PHOENIX_NO_OPEN=1 tools/install
+  for copy in "$app" "$feed/Applications/Phoenix.app"; do
+    codesign --verify --deep --strict "$copy"
+    if xattr -p com.apple.quarantine "$copy" 2>/dev/null; then echo "::error::$copy would be refused."; exit 1; fi
+  done
+  # A damaged download must change nothing.
+  sed -i '' "s/sha256:..../sha256:0000/" "$feed/latest.json"
+  if "$app/Contents/MacOS/phoenix" update --again; then echo "::error::A damaged download was installed."; exit 1; fi
+  [ "$("$app/Contents/MacOS/phoenix" --version)" = "phoenix $version" ]
+  unset PHOENIX_UPDATES
 }
 
 # What the user sees on opening the disk image. Only for looking at, so it may fail.
