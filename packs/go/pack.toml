@@ -1,6 +1,6 @@
 id = "go"
 name = "Go"
-version = "0.2.0"
+version = "0.3.0"
 grammar = "go"
 extensions = ["go"]
 filenames = []
@@ -13,7 +13,7 @@ hard_tabs = true
 
 [server]
 command = "gopls"
-install = "go install golang.org/x/tools/gopls@latest"
+package = "go:golang.org/x/tools/gopls"
 roots = ["go.work", "go.mod"]
 
 [server.settings]
@@ -25,7 +25,7 @@ hints = { parameterNames = true, constantValues = true }
 [debugger]
 command = "dlv"
 args = ["dap", "--listen=127.0.0.1:{port}"]
-install = "go install github.com/go-delve/delve/cmd/dlv@latest"
+package = "go:github.com/go-delve/delve#cmd/dlv"
 transport = "tcp"
 
 [debugger.launch]

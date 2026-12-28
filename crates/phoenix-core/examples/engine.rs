@@ -22,7 +22,7 @@ fn main() {
         }
         "index" => {
             let index = Index::open(Path::new(arg(1)), registry);
-            let update = index.refresh().unwrap();
+            let update = index.refresh("since last time").unwrap();
             println!("{update:?}\n{:?}", index.stats());
             println!("memory {}", usage::format(usage::own_memory()));
         }

@@ -12,7 +12,15 @@ Researched in December 2026.
 | Documents | The Markdown preview is a browser | Drawn natively: Markdown, CSV, SVG, pictures | 0.2 |
 | Plugins | [APIs change every release](https://plugins.jetbrains.com/docs/intellij/api-changes-list.html), and a bad plugin slows the whole IDE | Plugins are separate programs speaking a [small versioned protocol](plugins.md) | 0.3 |
 | Debugging | [Variables block stepping](https://youtrack.jetbrains.com/issue/GO-11137); profiling a normal run [took years to arrive](https://youtrack.jetbrains.com/issue/GO-7101) | Values load after the stop is shown. Any run can be profiled. A slow condition says that it is the slow part | 0.3 |
-| Indexing | [Nobody can tell why it re-indexes](https://news.ycombinator.com/item?id=48185188), and it takes every core | Says what changed and why, uses four threads at most, and can be paused | next |
+| Indexing | [Nobody can tell why it re-indexes](https://news.ycombinator.com/item?id=48185188), and it takes every core | Says what changed and why, uses four threads at most, and can be paused. A new language reads only its own files | 0.4 |
+| Languages | [Choosing an interpreter](https://intellij-support.jetbrains.com/hc/en-us/community/posts/22672224105106-Python-Interpreter-Management-is-a-bit-of-a-mess) is a chore. Lighter editors [download programs without asking](https://github.com/zed-industries/zed/issues/12589) | The nearest `.venv` is used. Servers and debuggers are installed when you say so, after showing the command, and the version before stays | 0.4 |
+
+## Later
+
+- Notarisation, which needs a paid Apple Developer account.
+- Coverage for Python and JavaScript, and a debugger for Node.
+- TypeScript 7 brings its own language server. It should replace `typescript-language-server`, which only works with version 6.
+- Installing `rust-analyzer`, `clangd`, `jdtls` and others that come as downloads rather than packages.
 
 ## Not planned
 

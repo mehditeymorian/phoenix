@@ -61,7 +61,29 @@ pub fn read_coverage(folder: &Path) -> std::collections::BTreeMap<String, std::c
     out
 }
 
-/// Fills `{file}`, `{dir}`, `{name}`, `{rel_dir}`, `{stem}`, `{root}` and `{tmp}`.
+/// The project's own Python, so nobody has to choose an interpreter: the nearest virtual environment from the
+/// file's folder up to the project's.
+pub fn python(root: &Path, file: Option<&Path>) -> Option<PathBuf> {
+    let from = file.and_then(Path::parent).filter(|d| d.starts_with(root)).unwrap_or(root);
+    from.ancestors().take_while(|d| d.starts_with(root)).flat_map(|d| [".venv", "venv", "env"].map(|v| d.join(v).join("bin/python"))).find(|p| p.exists())
+}
+
+/// Server settings with `{python}` filled in, or left out when the project has no environment of its own.
+pub fn settings(value: serde_json::Value, root: &Path) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let keep = map.into_iter().filter_map(|(k, v)| match v.as_str() {
+                Some("{python}") => python(root, None).map(|p| (k, Value::String(p.to_string_lossy().into_owned()))),
+                _ => Some((k, settings(v, root))),
+            });
+            Value::Object(keep.collect())
+        }
+        other => other,
+    }
+}
+
+/// Fills `{python}`, `{file}`, `{dir}`, `{name}`, `{rel_dir}`, `{stem}`, `{root}` and `{tmp}`.
 pub fn fill(template: &str, root: &Path, file: Option<&Path>, name: &str, quote: bool) -> String {
     let quoted = |text: &str| if quote { shell_quote(text) } else { text.to_string() };
     let dir = file.and_then(Path::parent).unwrap_or(root);
@@ -69,7 +91,9 @@ pub fn fill(template: &str, root: &Path, file: Option<&Path>, name: &str, quote:
     let relative = if relative.is_empty() { ".".to_string() } else { format!("./{relative}") };
     let path = file.map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
     let stem = file.and_then(|f| f.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let python = if template.contains("{python}") { python(root, file) } else { None };
     template
+        .replace("{python}", &python.map_or("python3".into(), |p| quoted(&p.to_string_lossy())))
         .replace("{file}", &quoted(&path))
         .replace("{dir}", &quoted(&dir.to_string_lossy()))
         .replace("{rel_dir}", &quoted(&relative))
@@ -164,9 +188,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn finds_the_environment_nearest_to_the_file() {
+        let root = std::env::temp_dir().join(format!("phoenix-test-venv-{}", std::process::id()));
+        let service = root.join("services/api/app/main.py");
+        assert_eq!(settings(serde_json::json!({"python": {"pythonPath": "{python}", "x": 1}}), &root), serde_json::json!({"python": {"x": 1}}));
+        for dir in [".venv/bin", "services/api/.venv/bin", "services/api/app"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join(".venv/bin/python"), "").unwrap();
+        std::fs::write(root.join("services/api/.venv/bin/python"), "").unwrap();
+        assert_eq!(python(&root, Some(&service)), Some(root.join("services/api/.venv/bin/python")));
+        assert_eq!(python(&root, Some(&root.join("tools/x.py"))), Some(root.join(".venv/bin/python")));
+        assert_eq!(python(&root, None), Some(root.join(".venv/bin/python")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn quotes_paths_and_strips_names() {
         let root = Path::new("/p");
         let file = Path::new("/p/my app/main.go");
+        assert_eq!(fill("{python} {file}", Path::new("/nowhere"), Some(Path::new("/nowhere/a b.py")), "", true), "python3 '/nowhere/a b.py'");
         assert_eq!(fill("go run {rel_dir}", root, Some(file), "", true), "go run './my app'");
         assert_eq!(fill("go test -run '^{name}$'", root, Some(file), "Test'; rm -rf", true), "go test -run '^Test rm -rf$'");
     }

@@ -752,10 +752,15 @@ impl Workspace {
             Status::Starting => Some(format!("Starting {name}")),
             _ => None,
         });
-        let activity = match project.indexing {
-            Some((done, total)) => Some(format!("Indexing {done} of {total}")),
-            None => working,
-        };
+        let indexing = project.indexing.as_ref().map(|a| {
+            let count = |n: usize| usage::thousands(n);
+            match a.paused {
+                true if a.total == 0 => "Indexing is paused".to_string(),
+                true => format!("Indexing paused at {} of {}", count(a.done), count(a.total)),
+                false => format!("Indexing {} of {}. {}", count(a.done), count(a.total), a.why),
+            }
+        });
+        let activity = working.filter(|_| indexing.is_none());
         let missing = project.server_status.iter().find_map(|(name, s)| matches!(s, Status::Missing { .. }).then(|| name.clone()));
         let own = usage::format(project.memory);
         let engines: Vec<String> = project.engines.iter().filter(|e| e.2 > 0).map(|(name, _, bytes)| format!("{name} {}", usage::format(*bytes))).collect();
@@ -770,6 +775,9 @@ impl Workspace {
             .text_color(theme.muted)
             .child(div().flex_1().min_w(px(0.)).flex().items_center().gap(px(3.)).overflow_hidden().children(trail))
             .children(activity.map(|a| div().flex_none().child(a)))
+            .children(indexing.map(|text| {
+                div().id("indexing").flex_none().max_w(px(460.)).truncate().cursor_pointer().child(text).on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.index_menu(event.position(), window, cx)))
+            }))
             .children(self.plugins.read(cx).status().into_iter().map(|s| div().flex_none().child(s)).collect::<Vec<_>>())
             .children(missing.map(|name| {
                 div().id("missing").flex_none().cursor_pointer().text_color(theme.warning).child(format!("{name} is not installed")).on_click(cx.listener(|this, _, window, cx| this.install_server(window, cx)))
@@ -804,12 +812,38 @@ impl Workspace {
             )
     }
 
+    /// What the index did lately and why, and ways to stop it or start over.
+    pub fn index_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.project.read(cx).index.clone() else { return };
+        let mut items = vec![
+            MenuItem::new(if index.is_paused() { "Continue indexing" } else { "Pause indexing" }, |w, _, cx| w.project.update(cx, |p, cx| p.pause_indexing(cx))),
+            MenuItem::new("Start the index over…", |w, window, cx| {
+                w.confirm("Start the index over?", "Every file is read again. Nothing in the project changes. This is only worth it when search misses something it should find.", "Start over", window, cx, |w, _, cx| w.project.update(cx, |p, cx| p.rebuild_index(cx)))
+            }),
+        ];
+        let runs = index.history();
+        if !runs.is_empty() {
+            items.push(MenuItem::separator());
+        }
+        for run in runs.into_iter().take(8) {
+            let since = |at: u64| match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()).saturating_sub(at) / 60 {
+                0 => "just now".to_string(),
+                minutes @ 1..=59 => format!("{minutes} min ago"),
+                minutes @ 60..=1439 => format!("{} h ago", minutes / 60),
+                _ => phoenix_core::git::ago(at),
+            };
+            let files = format!("{} file{}", usage::thousands(run.files), if run.files == 1 { "" } else { "s" });
+            items.push(MenuItem::new(format!("{}  ·  {files} in {:.1} s, {}", run.why, run.took.as_secs_f32(), since(run.at)), |_, _, _| {}));
+        }
+        self.show_menu(at, items, window, cx);
+    }
+
     pub fn engine_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
         let mut items = vec![MenuItem::new(format!("Phoenix  {}", usage::format(project.memory)), |_, _, _| {})];
         if let Some(index) = &project.index {
             let stats = index.stats();
-            items.push(MenuItem::new(format!("Index on disk  {}, {} files, {} symbols", usage::format(stats.disk_bytes as u64), stats.files, stats.symbols), |_, _, _| {}));
+            items.push(MenuItem::new(format!("Index on disk  {}, {} files, {} symbols", usage::format(stats.disk_bytes as u64), usage::thousands(stats.files), usage::thousands(stats.symbols)), move |w, window, cx| w.index_menu(at, window, cx)));
             items.push(MenuItem::separator());
         }
         let plugin_names: Vec<(String, String)> = self.plugins.read(cx).list.iter().map(|p| (p.1.name.clone(), p.1.id.clone())).collect();
@@ -825,32 +859,16 @@ impl Workspace {
         self.show_menu(at, items, window, cx);
     }
 
-    /// Offers the pack's own install command, in a terminal the user can watch.
     fn install_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
-        let found = project.server_status.iter().find_map(|(name, s)| match s {
-            Status::Missing { install, .. } => Some((name.clone(), install.clone())),
+        let missing = project.server_status.values().find_map(|s| match s {
+            Status::Missing { command, .. } => Some(command.clone()),
             _ => None,
         });
-        let Some((name, install)) = found else { return };
-        let Some(command) = install else { return self.show_toast(format!("Install {name} and put it on your PATH"), false, cx) };
-        let cwd = project.root.clone().unwrap_or_default();
-        let text = format!("Completion, problems and refactoring for this language come from {name}. This runs:\n\n{command}");
-        self.confirm(&format!("Install {name}"), &text, "Install", window, cx, move |w, window, cx| {
-            let config = phoenix_core::run::Config { name: format!("Install {name}"), kind: "task".into(), command: command.clone(), cwd: cwd.clone(), pack: String::new(), file: None, symbol: String::new() };
-            w.run_config(config, false, window, cx);
-            let terminal = w.runs[w.run].clone();
-            cx.subscribe(&terminal, |w, terminal, event, cx| {
-                if matches!(event, TerminalEvent::Exited) && terminal.read(cx).exited == Some(0) {
-                    w.project.update(cx, |p, cx| {
-                        p.servers.retry();
-                        p.server_status.retain(|_, s| !matches!(s, Status::Missing { .. }));
-                        cx.notify();
-                    });
-                }
-            })
-            .detach();
-        });
+        let program = missing.and_then(|command| project.packs.installed().iter().filter_map(|m| m.server.clone()).find(|t| t.command == command));
+        if let Some(program) = program {
+            self.install_tool(program, None, window, cx);
+        }
     }
 
     fn render_overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -913,7 +931,13 @@ impl Workspace {
                 }))
             })
             .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(prompt.title.clone()))
-            .when(!prompt.text.is_empty(), |d| d.child(div().text_size(px(13.)).line_height(px(20.)).text_color(theme.muted).child(prompt.text.clone())))
+            .when(!prompt.text.is_empty(), |d| {
+                // "This runs:" and a blank line come before a command, which should look like one.
+                let (text, command) = prompt.text.split_once(":\n\n").map_or((prompt.text.to_string(), None), |(t, c)| (format!("{t}:"), Some(c.to_string())));
+                d.child(div().text_size(px(13.)).line_height(px(20.)).text_color(theme.muted).child(text)).children(command.map(|c| {
+                    div().p(px(10.)).rounded(px(7.)).border_1().border_color(theme.border).bg(theme.editor).font_family(CODE_FONT).text_size(px(12.)).line_height(px(18.)).child(c)
+                }))
+            })
             .children(prompt.input.as_ref().map(|i| div().h(px(32.)).px(px(10.)).flex().items_center().rounded(px(7.)).border_1().border_color(theme.accent).bg(theme.editor).child(i.clone())))
             .child(
                 div()
@@ -1088,6 +1112,8 @@ impl Workspace {
             };
             Themes => |t, w, cx| t.open_settings(Page::Themes, w, cx);
             LanguagePacks => |t, w, cx| t.open_settings(Page::Languages, w, cx);
+            IndexActivity => |t, w, cx| { let s = w.viewport_size(); t.index_menu(point(s.width - px(460.), s.height - px(30.)), w, cx) };
+            PauseIndexing => |t, _w, cx| t.project.update(cx, |p, cx| p.pause_indexing(cx));
             Engines => |t, w, cx| { let s = w.viewport_size(); t.engine_menu(point(s.width - px(300.), s.height - px(30.)), w, cx) };
             OpenFile => |_t, w, cx| {
                 let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });

@@ -140,6 +140,16 @@ pub struct Servers {
     pub idle_after: Mutex<Duration>,
 }
 
+/// Servers ask for a section such as `python.analysis`. Packs either nest their settings the same way or, for
+/// servers with one section only, leave its name out.
+fn settings_for(settings: &Value, section: &str) -> Value {
+    let first = section.split('.').next().unwrap_or("");
+    if first.is_empty() || settings.get(first).is_none() {
+        return settings.clone();
+    }
+    section.split('.').fold(settings, |value, key| &value[key]).clone()
+}
+
 impl Servers {
     pub fn new(root: &Path, packs: Arc<Registry>, emit: impl Fn(Event) + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
@@ -242,7 +252,7 @@ impl Servers {
         }
         let mut child = crate::rpc::spawn(&tool.command, &tool.args, &self.root, &key.replace('/', "_"))?;
         let (stdin, stdout) = (child.stdin.take().context("stdin")?, child.stdout.take().context("stdout")?);
-        let settings = tool.settings.as_ref().and_then(|s| serde_json::to_value(s).ok()).unwrap_or(json!({}));
+        let settings = tool.settings.as_ref().and_then(|s| serde_json::to_value(s).ok()).map(|s| crate::run::settings(s, &self.root)).unwrap_or(json!({}));
         let pid = child.id();
         let link: Arc<Mutex<std::sync::Weak<Server>>> = Arc::default();
         let (handler_link, emit, name, owner) = (link.clone(), self.emit.clone(), key.clone(), Arc::downgrade(self));
@@ -253,8 +263,8 @@ impl Servers {
                 Incoming::Request { id, method, params } => {
                     let result = match method.as_str() {
                         "workspace/configuration" => {
-                            let count = params["items"].as_array().map_or(1, Vec::len);
-                            json!(vec![handler_settings.clone(); count])
+                            let items = params["items"].as_array().cloned().unwrap_or_else(|| vec![Value::Null]);
+                            json!(items.iter().map(|i| settings_for(&handler_settings, i["section"].as_str().unwrap_or(""))).collect::<Vec<_>>())
                         }
                         "workspace/applyEdit" => {
                             if let Some(server) = &server {
@@ -873,4 +883,17 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
         }
     }
     String::from_utf8(bytes).ok().map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn servers_get_the_section_they_ask_for() {
+        let nested = json!({"python": {"pythonPath": "/x", "analysis": {"mode": "open"}}});
+        assert_eq!(settings_for(&nested, "python.analysis"), json!({"mode": "open"}));
+        assert_eq!(settings_for(&nested, "python")["pythonPath"], "/x");
+        assert_eq!(settings_for(&json!({"staticcheck": false}), "gopls"), json!({"staticcheck": false}));
+    }
 }

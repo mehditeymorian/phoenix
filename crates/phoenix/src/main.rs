@@ -65,6 +65,10 @@ fn main() {
             open_window(None, Vec::new(), cx);
         }
     });
+    let updated = phoenix_core::pack::Registry::open().follow_catalog();
+    if !updated.is_empty() {
+        log::info!("languages updated with the app: {}", updated.join(", "));
+    }
     app.run(move |cx: &mut App| {
         assets::load_fonts(cx);
         cx.set_global(Settings::load());

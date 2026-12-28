@@ -1,6 +1,6 @@
 id = "javascript"
 name = "JavaScript"
-version = "0.2.0"
+version = "0.3.0"
 grammar = "javascript"
 extensions = ["js", "mjs", "cjs", "jsx"]
 filenames = []
@@ -26,7 +26,9 @@ command = "npx vitest run {file} -t '{name}'"
 [server]
 command = "typescript-language-server"
 args = ["--stdio"]
-install = "npm install -g typescript typescript-language-server"
+package = "npm:typescript-language-server"
+# Version 7 is the native rewrite, which this server cannot use.
+with = ["typescript@6"]
 roots = ["tsconfig.json", "package.json"]
 
 [[tasks]]

@@ -1,6 +1,6 @@
 id = "python"
 name = "Python"
-version = "0.2.0"
+version = "0.3.0"
 grammar = "python"
 extensions = ["py", "pyi", "pyw"]
 filenames = []
@@ -11,23 +11,24 @@ line_comment = "#"
 [server]
 command = "pyright-langserver"
 args = ["--stdio"]
-install = "npm install -g pyright"
+package = "npm:pyright"
 roots = ["pyproject.toml", "setup.py", "requirements.txt"]
 
 [server.settings]
-python = { analysis = { diagnosticMode = "openFilesOnly" } }
+python = { pythonPath = "{python}", analysis = { diagnosticMode = "openFilesOnly" } }
 
 [debugger]
-command = "python3"
-args = ["-m", "debugpy.adapter"]
-install = "python3 -m pip install debugpy"
+command = "debugpy-adapter"
+package = "pip:debugpy"
 
 [debugger.launch]
-main = { type = "python", request = "launch", program = "{file}", cwd = "{root}", console = "internalConsole" }
+main = { type = "python", request = "launch", python = "{python}", program = "{file}", cwd = "{root}", console = "internalConsole" }
+file = { type = "python", request = "launch", python = "{python}", program = "{file}", cwd = "{root}", console = "internalConsole" }
+test = { type = "python", request = "launch", python = "{python}", module = "pytest", args = ["{file}", "-k", "{name}"], cwd = "{root}", console = "internalConsole" }
 
 [profile]
-main = "python3 {pack}/profile.py {out} {file}"
-file = "python3 {pack}/profile.py {out} {file}"
+main = "{python} {pack}/profile.py {out} {file}"
+file = "{python} {pack}/profile.py {out} {file}"
 
 [debugger.attach]
 type = "python"
@@ -37,14 +38,14 @@ processId = "{pid}"
 [[run]]
 kind = "file"
 label = "{file_name}"
-command = "python3 {file}"
+command = "{python} {file}"
 
 [[run]]
 kind = "main"
 label = "{file_name}"
-command = "python3 {file}"
+command = "{python} {file}"
 
 [[run]]
 kind = "test"
 label = "{name}"
-command = "python3 -m pytest {file} -k '{name}'"
+command = "{python} -m pytest {file} -k '{name}'"

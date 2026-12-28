@@ -197,25 +197,24 @@ impl Workspace {
         };
         let shown = config.name.clone();
         let run = Config { name: format!("Profile {}", config.name), command, ..config };
-        self.run_and_then(run, window, cx, move |w, window, cx| {
+        self.run_and_then(run, window, cx, move |w, _, window, cx| {
             let out = out.clone();
             w.read_profile(shown.clone(), move || profile::collect(&out), window, cx)
         });
     }
 
     /// Runs a command in the Run window and does something once it has ended, however it ended.
-    fn run_and_then(&mut self, config: Config, window: &mut Window, cx: &mut Context<Self>, then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
-        let chosen = self.project.read(cx).run.clone();
+    pub(super) fn run_and_then(&mut self, config: Config, window: &mut Window, cx: &mut Context<Self>, then: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static) {
+        let project = self.project.read(cx);
+        let (chosen, runs) = (project.run.clone(), project.runs.clone());
         self.run_config(config, false, window, cx);
-        // The profiled variant is not what Run should repeat next time.
-        self.project.update(cx, |p, _| {
-            p.runs.retain(|r| !r.name.starts_with("Profile ") && r.name != "Coverage");
-            p.run = chosen;
-        });
+        // This is not what Run should repeat next time.
+        self.project.update(cx, |p, _| (p.run, p.runs) = (chosen, runs));
         let Some(terminal) = self.runs.get(self.run).cloned() else { return };
-        cx.subscribe_in(&terminal, window, move |w, _, event, window, cx| {
+        cx.subscribe_in(&terminal, window, move |w, terminal, event, window, cx| {
             if matches!(event, TerminalEvent::Exited) {
-                then(w, window, cx);
+                let ok = terminal.read(cx).exited == Some(0);
+                then(w, ok, window, cx);
             }
         })
         .detach();
@@ -295,7 +294,7 @@ impl Workspace {
         let Ok(out) = Self::run_folder("coverage") else { return };
         let Some(command) = run::coverage_command(&manifest, &root, &out) else { return };
         let config = Config { name: "Coverage".into(), kind: "task".into(), command, cwd: root, pack: manifest.id.clone(), file: None, symbol: String::new() };
-        self.run_and_then(config, window, cx, move |w, _, cx| {
+        self.run_and_then(config, window, cx, move |w, _, _, cx| {
             let found = run::read_coverage(&out);
             if found.is_empty() {
                 return w.show_toast("The tests left no coverage".into(), true, cx);

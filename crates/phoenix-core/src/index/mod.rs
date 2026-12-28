@@ -1,22 +1,25 @@
 //! The project index: every file name, every declaration, and a trigram index of all text.
 //!
 //! It is built once, kept on disk as immutable shards, and only ever told about files that changed. On
-//! open, files are compared by size and modification time; a project that did not change does no work.
+//! open, files are compared by size and modification time; a project that did not change does no work. When a
+//! language is added, updated or removed, only its own files are read again. Every run says why it was needed.
 pub mod shard;
 
-use crate::pack::Registry;
+use crate::pack::{Registry, Stamp};
 use crate::syntax::{self, SymbolKind};
 use anyhow::Result;
 use parking_lot::{Mutex, RwLock};
 use shard::{Entry, Shard};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+/// Past runs worth remembering.
+const HISTORY: usize = 40;
 /// Source text per shard. Bounds the memory each indexing thread needs.
 const SHARD_BYTES: u64 = 8 << 20;
 const SHARD_FILES: usize = 4000;
@@ -48,6 +51,25 @@ pub struct Update {
     pub indexed: usize,
     pub removed: usize,
     pub elapsed: Duration,
+}
+
+/// A finished run, for telling the user what the index has been doing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    /// Seconds since 1970.
+    pub at: u64,
+    pub why: String,
+    pub files: usize,
+    pub took: Duration,
+}
+
+/// What the index is doing now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activity {
+    pub why: String,
+    pub done: usize,
+    pub total: usize,
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -97,10 +119,17 @@ pub struct Index {
     writer: Mutex<u64>,
     generation: AtomicU64,
     /// Files left to index, for the status bar.
-    pub pending: AtomicUsize,
-    pub total: AtomicUsize,
-    pub busy: AtomicBool,
+    pending: AtomicUsize,
+    total: AtomicUsize,
+    busy: AtomicBool,
     stop: AtomicBool,
+    paused: AtomicBool,
+    /// The languages that the symbols on disk were made with.
+    languages: Mutex<BTreeMap<String, Stamp>>,
+    /// Reasons found but not yet acted on, then the reason for the run in progress.
+    why: Mutex<Vec<String>>,
+    now: Mutex<String>,
+    saving: Mutex<()>,
 }
 
 impl Index {
@@ -110,18 +139,23 @@ impl Index {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let dir = crate::paths::project_cache(&root).join("index");
         let _ = std::fs::create_dir_all(&dir);
-        let mut live = Vec::new();
-        let mut next = 0;
-        if let Some(state) = read_state(&dir, packs.fingerprint()) {
-            for (name, dead) in state {
-                if let Ok(shard) = Shard::open(&dir.join(&name)) {
-                    next = next.max(name.trim_end_matches(".shard").parse::<u64>().unwrap_or(0) + 1);
-                    live.push(Live { shard: Arc::new(shard), dead: Arc::new(dead) });
+        let (mut live, mut next, mut why, mut languages) = (Vec::new(), 0, Vec::new(), BTreeMap::new());
+        match read_state(&dir) {
+            Ok(state) => {
+                for (name, dead) in state.shards {
+                    if let Ok(shard) = Shard::open(&dir.join(&name)) {
+                        next = next.max(name.trim_end_matches(".shard").parse::<u64>().unwrap_or(0) + 1);
+                        live.push(Live { shard: Arc::new(shard), dead: Arc::new(dead) });
+                    }
                 }
+                languages = state.languages;
+                why.extend(state.unfinished);
             }
-        } else {
-            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let _ = std::fs::remove_file(entry.path());
+            Err(reason) => {
+                for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| e.file_name() != "history") {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+                why.push(reason.to_string());
             }
         }
         Arc::new(Self {
@@ -135,6 +169,11 @@ impl Index {
             total: AtomicUsize::new(0),
             busy: AtomicBool::new(false),
             stop: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            languages: Mutex::new(languages),
+            why: Mutex::new(why),
+            now: Mutex::default(),
+            saving: Mutex::default(),
         })
     }
 
@@ -145,6 +184,63 @@ impl Index {
     /// Asks running work to finish early. Used when the project closes.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
+    }
+
+    /// Work ends within a file or two and keeps what it has done. After `resume`, `refresh` does the rest.
+    /// Files you save are still followed.
+    pub fn pause(&self) {
+        self.paused.store(true, Ordering::Release);
+    }
+
+    pub fn resume(&self) {
+        self.paused.store(false, Ordering::Release);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    fn halted(&self) -> bool {
+        self.stop.load(Ordering::Acquire) || self.is_paused()
+    }
+
+    pub fn activity(&self) -> Option<Activity> {
+        let paused = self.is_paused();
+        if !paused && !self.busy.load(Ordering::Acquire) {
+            return None;
+        }
+        let (total, pending) = (self.total.load(Ordering::Acquire), self.pending.load(Ordering::Acquire));
+        Some(Activity { why: self.now.lock().clone(), done: total.saturating_sub(pending), total, paused })
+    }
+
+    /// Past runs, the latest first.
+    pub fn history(&self) -> Vec<Run> {
+        let text = std::fs::read_to_string(self.dir.join("history")).unwrap_or_default();
+        let read = |line: &str| {
+            let mut parts = line.splitn(4, '\t');
+            Some(Run { at: parts.next()?.parse().ok()?, files: parts.next()?.parse().ok()?, took: Duration::from_millis(parts.next()?.parse().ok()?), why: parts.next()?.to_string() })
+        };
+        text.lines().rev().filter_map(read).collect()
+    }
+
+    fn remember(&self, why: &str, files: usize, took: Duration) {
+        let path = self.dir.join("history");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let mut lines: Vec<&str> = text.lines().collect();
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let new = format!("{at}\t{files}\t{}\t{why}", took.as_millis());
+        lines.push(&new);
+        let _ = std::fs::write(path, lines[lines.len().saturating_sub(HISTORY)..].join("\n") + "\n");
+    }
+
+    /// Throws everything away, so the next refresh reads every file.
+    pub fn forget(&self) {
+        let _writer = self.writer.lock();
+        for l in self.live.write().drain(..) {
+            let _ = std::fs::remove_file(&l.shard.path);
+        }
+        self.languages.lock().clear();
+        *self.why.lock() = vec!["You asked for a new index".into()];
     }
 
     fn snapshot(&self) -> Vec<Live> {
@@ -161,25 +257,69 @@ impl Index {
         }
     }
 
-    /// Compares the whole project with the index and indexes only what differs.
-    pub fn refresh(&self) -> Result<Update> {
+    /// Compares the whole project with the index and indexes only what differs. `when` ends the sentence
+    /// "12 files changed …" for the user.
+    pub fn refresh(&self, when: &str) -> Result<Update> {
         let mut writer = self.writer.lock();
-        self.busy.store(true, Ordering::Release);
-        let result = self.refresh_locked(&mut writer);
-        self.busy.store(false, Ordering::Release);
+        if self.halted() {
+            return Ok(Update::default());
+        }
         self.pending.store(0, Ordering::Release);
+        self.total.store(0, Ordering::Release);
+        self.now.lock().clear();
+        self.busy.store(true, Ordering::Release);
+        let result = self.refresh_locked(&mut writer, when);
+        self.busy.store(false, Ordering::Release);
         self.generation.fetch_add(1, Ordering::AcqRel);
         result
     }
 
-    fn refresh_locked(&self, next: &mut u64) -> Result<Update> {
+    /// Marks the files of languages that were added, updated or removed since they were indexed.
+    /// Gives how many files that is.
+    fn follow_languages(&self) -> usize {
+        let current = self.packs.stamps();
+        let mut known = self.languages.lock();
+        let mut all = 0;
+        if *known == current {
+            return all;
+        }
+        let ids: std::collections::BTreeSet<&String> = known.keys().chain(current.keys()).collect();
+        let mut live = self.live.write();
+        for id in ids {
+            let (old, new) = (known.get(id), current.get(id));
+            if old == new {
+                continue;
+            }
+            let mut count = 0;
+            for l in live.iter_mut() {
+                let mine: Vec<u32> = (0..l.shard.files().len() as u32)
+                    .filter(|f| !l.dead.contains(f) && [old, new].into_iter().flatten().any(|s| s.covers(l.shard.file_path(*f))))
+                    .collect();
+                if !mine.is_empty() {
+                    count += mine.len();
+                    Arc::make_mut(&mut l.dead).extend(mine);
+                }
+            }
+            all += count;
+            if count > 0 {
+                let name = &new.or(old).unwrap().name;
+                let verb = match (old, new) { (None, _) => "added", (_, None) => "removed", _ => "updated" };
+                self.why.lock().push(format!("{name} was {verb}"));
+            }
+        }
+        *known = current;
+        all
+    }
+
+    fn refresh_locked(&self, next: &mut u64, when: &str) -> Result<Update> {
         let started = Instant::now();
+        let marked = self.follow_languages();
         let live = self.snapshot();
         let mut seen: Vec<HashSet<u32>> = live.iter().map(|_| HashSet::new()).collect();
         let mut stale = Vec::new();
         let mut scanned = 0;
         for file in walk(&self.root) {
-            if self.stop.load(Ordering::Acquire) {
+            if self.halted() {
                 return Ok(Update::default());
             }
             scanned += 1;
@@ -207,9 +347,26 @@ impl Index {
             }
         }
         let indexed = stale.len();
+        let reasons = std::mem::take(&mut *self.why.lock());
         if indexed > 0 {
-            self.build(stale, next)?;
+            let others = indexed.saturating_sub(marked);
+            let why = match reasons.is_empty() {
+                true => describe(&stale, when),
+                false if marked > 0 && others > 0 => format!("{}, and {others} other file{} changed {when}", reasons.join(", "), if others == 1 { "" } else { "s" }),
+                false => reasons.join(", "),
+            };
+            *self.now.lock() = why.clone();
+            self.build(stale, next, true)?;
+            let left = self.pending.load(Ordering::Acquire);
+            if self.halted() && left > 0 {
+                // The rest of the job keeps its reason, also after a restart.
+                *self.why.lock() = vec![why];
+                self.save()?;
+                return Ok(Update { scanned, indexed: indexed - left.min(indexed), removed, elapsed: started.elapsed() });
+            }
+            self.remember(&why, indexed, started.elapsed());
         }
+        self.now.lock().clear();
         self.tidy(next)?;
         self.save()?;
         Ok(Update { scanned, indexed, removed, elapsed: started.elapsed() })
@@ -243,7 +400,7 @@ impl Index {
             }
         }
         if !files.is_empty() {
-            self.build(files, &mut writer)?;
+            self.build(files, &mut writer, false)?;
         }
         if changed > 0 {
             self.tidy(&mut writer)?;
@@ -253,7 +410,8 @@ impl Index {
         Ok(changed)
     }
 
-    fn build(&self, files: Vec<Found>, next: &mut u64) -> Result<()> {
+    /// A long run can be paused, reports progress, and saves as it goes. A few saved files just get done.
+    fn build(&self, files: Vec<Found>, next: &mut u64, long: bool) -> Result<()> {
         let mut chunks: Vec<Vec<Found>> = vec![Vec::new()];
         let mut bytes = 0;
         for file in files {
@@ -265,8 +423,11 @@ impl Index {
             chunks.last_mut().unwrap().push(file);
         }
         let total: usize = chunks.iter().map(Vec::len).sum();
-        self.total.store(total, Ordering::Release);
-        self.pending.store(total, Ordering::Release);
+        if long {
+            self.total.store(total, Ordering::Release);
+            self.pending.store(total, Ordering::Release);
+        }
+        let halted = || if long { self.halted() } else { self.stop.load(Ordering::Acquire) };
         let first = *next;
         *next += chunks.len() as u64;
         let queue = Mutex::new(chunks.into_iter().enumerate().collect::<Vec<_>>());
@@ -280,13 +441,18 @@ impl Index {
                     let mut grams = TrigramSet::default();
                     loop {
                         let Some((number, chunk)) = queue.lock().pop() else { break };
-                        if self.stop.load(Ordering::Acquire) {
-                            break;
-                        }
                         let mut entries = Vec::with_capacity(chunk.len());
                         for file in chunk {
+                            if halted() {
+                                break;
+                            }
                             entries.push(self.read_entry(file, &mut grams));
-                            self.pending.fetch_sub(1, Ordering::AcqRel);
+                            if long {
+                                self.pending.fetch_sub(1, Ordering::AcqRel);
+                            }
+                        }
+                        if entries.is_empty() {
+                            break;
                         }
                         let path = self.dir.join(format!("{}.shard", first + number as u64));
                         match shard::write(&path, entries).and_then(|_| Shard::open(&path)) {
@@ -294,6 +460,10 @@ impl Index {
                             Ok(shard) => {
                                 self.live.write().push(Live { shard: Arc::new(shard), dead: Default::default() });
                                 self.generation.fetch_add(1, Ordering::AcqRel);
+                                // So a run that is cut short goes on where it was.
+                                if long && let Err(error) = self.save() {
+                                    log::warn!("index: {error:#}");
+                                }
                             }
                             Err(error) => *failure.lock() = Some(error),
                         }
@@ -349,21 +519,36 @@ impl Index {
         if retire.is_empty() {
             return Ok(());
         }
-        let mut files = Vec::new();
+        let names: HashSet<PathBuf> = retire.iter().map(|l| l.shard.path.clone()).collect();
+        // Copied from the old shards. The files themselves are not read again.
+        let mut fresh = Vec::new();
+        let mut write = |entries: Vec<Entry>| -> Result<()> {
+            let path = self.dir.join(format!("{next}.shard"));
+            *next += 1;
+            shard::write(&path, entries)?;
+            fresh.push(Live { shard: Arc::new(Shard::open(&path)?), dead: Default::default() });
+            Ok(())
+        };
+        let (mut batch, mut bytes) = (Vec::new(), 0);
         for l in &retire {
-            for id in (0..l.shard.files().len() as u32).filter(|id| !l.dead.contains(id)) {
-                let path = l.shard.file_path(id).to_string();
-                if let Ok(metadata) = std::fs::metadata(self.root.join(&path)) {
-                    files.push(found(path, &metadata));
+            for entry in l.shard.entries(&l.dead) {
+                bytes += (entry.size as u64).min(MAX_TEXT);
+                batch.push(entry);
+                if bytes > SHARD_BYTES || batch.len() >= SHARD_FILES {
+                    write(std::mem::take(&mut batch))?;
+                    bytes = 0;
                 }
             }
         }
-        let names: HashSet<PathBuf> = retire.iter().map(|l| l.shard.path.clone()).collect();
-        if !files.is_empty() {
-            files.sort_by(|a, b| a.path.cmp(&b.path));
-            self.build(files, next)?;
+        if !batch.is_empty() {
+            write(batch)?;
         }
-        self.live.write().retain(|l| !names.contains(&l.shard.path));
+        {
+            let mut live = self.live.write();
+            live.retain(|l| !names.contains(&l.shard.path));
+            live.extend(fresh);
+        }
+        self.save()?;
         for name in names {
             let _ = std::fs::remove_file(name);
         }
@@ -371,13 +556,21 @@ impl Index {
     }
 
     fn save(&self) -> Result<()> {
-        let mut out = format!("{VERSION} {}\n", self.packs.fingerprint());
+        let _one = self.saving.lock();
+        let mut out = format!("{VERSION}\n");
+        for (id, l) in self.languages.lock().iter() {
+            out.push_str(&format!("language\t{id}\t{}\t{}\t{}\n", l.hash, l.name, l.files.join("|")));
+        }
+        let unfinished = if self.busy.load(Ordering::Acquire) { self.now.lock().clone() } else { self.why.lock().join(", ") };
+        if !unfinished.is_empty() {
+            out.push_str(&format!("unfinished\t{unfinished}\n"));
+        }
         for l in self.snapshot() {
             let name = l.shard.path.file_name().unwrap_or_default().to_string_lossy().to_string();
             let mut dead: Vec<u32> = l.dead.iter().copied().collect();
             dead.sort_unstable();
             let dead: Vec<String> = dead.iter().map(u32::to_string).collect();
-            out.push_str(&format!("{name} {}\n", dead.join(",")));
+            out.push_str(&format!("shard\t{name}\t{}\n", dead.join(",")));
         }
         let path = self.dir.join("state");
         std::fs::write(path.with_extension("tmp"), out)?;
@@ -756,20 +949,47 @@ fn walk(root: &Path) -> impl Iterator<Item = Found> {
         })
 }
 
-fn read_state(dir: &Path, fingerprint: u64) -> Option<Vec<(String, HashSet<u32>)>> {
-    let text = std::fs::read_to_string(dir.join("state")).ok()?;
-    let mut lines = text.lines();
-    if lines.next()? != format!("{VERSION} {fingerprint}") {
-        return None;
+/// "3 files changed at once, mostly in api/".
+fn describe(files: &[Found], when: &str) -> String {
+    let mut folders: HashMap<&str, usize> = HashMap::new();
+    for file in files {
+        if let Some((folder, _)) = file.path.split_once('/') {
+            *folders.entry(folder).or_default() += 1;
+        }
     }
-    Some(
-        lines
-            .filter_map(|line| {
-                let (name, dead) = line.split_once(' ')?;
-                Some((name.to_string(), dead.split(',').filter_map(|id| id.parse().ok()).collect()))
-            })
-            .collect(),
-    )
+    let most = folders.into_iter().max_by_key(|f| f.1).filter(|f| files.len() > 20 && f.1 * 10 > files.len() * 7);
+    let place = most.map(|(folder, _)| format!(", mostly in {folder}/")).unwrap_or_default();
+    format!("{} file{} changed {when}{place}", files.len(), if files.len() == 1 { "" } else { "s" })
+}
+
+#[derive(Default)]
+struct State {
+    languages: BTreeMap<String, Stamp>,
+    unfinished: Option<String>,
+    shards: Vec<(String, HashSet<u32>)>,
+}
+
+/// The saved state, or why there is none that can be used.
+fn read_state(dir: &Path) -> std::result::Result<State, &'static str> {
+    let text = std::fs::read_to_string(dir.join("state")).map_err(|_| "First look at this project")?;
+    let mut lines = text.lines();
+    if lines.next() != Some(&VERSION.to_string()) {
+        return Err("Phoenix changed how it stores the index");
+    }
+    let mut state = State::default();
+    for line in lines {
+        let parts: Vec<&str> = line.split('\t').collect();
+        match parts[..] {
+            ["language", id, hash, name, files] => {
+                let files = files.split('|').map(str::to_string).collect();
+                state.languages.insert(id.into(), Stamp { name: name.into(), hash: hash.parse().unwrap_or(0), files });
+            }
+            ["unfinished", why] => state.unfinished = Some(why.into()),
+            ["shard", name, dead] => state.shards.push((name.into(), dead.split(',').filter_map(|id| id.parse().ok()).collect())),
+            _ => {}
+        }
+    }
+    Ok(state)
 }
 
 /// Indexing never takes the whole machine: half the fast cores, at most four.
@@ -884,13 +1104,90 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let index = Index::open(&root, Registry::open());
-        index.refresh().unwrap();
+        index.refresh("since last time").unwrap();
         (root, index)
     }
 
     fn find(index: &Index, pattern: &str, regex: bool, unsaved: &HashMap<String, String>) -> Vec<(String, u32)> {
         let query = TextQuery { pattern: pattern.into(), regex, ..Default::default() };
         index.search(&query, unsaved, 100, &AtomicBool::new(false)).unwrap().0.into_iter().map(|h| (h.path, h.line)).collect()
+    }
+
+    /// A language without a grammar: it lists no symbols, but the index treats it like any other.
+    fn language(packs: &Path, id: &str, queries: &str) {
+        let dir = packs.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pack.toml"), format!("id = \"{id}\"\nname = \"{}\"\ngrammar = \"{id}\"\nextensions = [\"{id}\"]\n", id.to_uppercase())).unwrap();
+        std::fs::write(dir.join("symbols.scm"), queries).unwrap();
+    }
+
+    #[test]
+    fn a_language_change_reads_only_its_own_files() {
+        let (root, index) = project("languages", &[("a.aa", "one"), ("b.aa", "two"), ("c.bb", "three"), ("d.txt", "four"), ("e.txt", "five"), ("f.txt", "six")]);
+        drop(index);
+        let _ = std::fs::remove_dir_all(crate::paths::project_cache(&root.canonicalize().unwrap()));
+        let folder = root.join(".git/packs");
+        let packs = Registry::at(folder.clone());
+        let index = Index::open(&root, packs.clone());
+        let run = |index: &Index| (index.refresh("since last time").unwrap().indexed, index.history().first().map(|r| r.why.clone()).unwrap_or_default());
+        assert_eq!(run(&index), (6, "First look at this project".into()));
+        for (change, expected) in [(Some(("aa", "x")), (2, "AA was added")), (Some(("bb", "x")), (1, "BB was added")), (Some(("aa", "y")), (2, "AA was updated")), (None, (1, "BB was removed"))] {
+            match change {
+                Some((id, queries)) => language(&folder, id, queries),
+                None => std::fs::remove_dir_all(folder.join("bb")).unwrap(),
+            }
+            packs.reload();
+            assert_eq!(run(&index), (expected.0, expected.1.to_string()));
+            assert_eq!(index.refresh("again").unwrap().indexed, 0);
+        }
+        // The same holds for a change made while the project was closed.
+        drop(index);
+        language(&folder, "aa", "z");
+        std::fs::write(root.join("d.txt"), "changed").unwrap();
+        packs.reload();
+        let index = Index::open(&root, packs);
+        assert_eq!(run(&index), (3, "AA was updated, and 1 other file changed since last time".into()));
+        assert_eq!(find(&index, "two", false, &HashMap::new()), [("b.aa".into(), 0)]);
+        assert_eq!(index.stats().files, 6);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_paused_run_keeps_its_work_and_its_reason() {
+        let texts: Vec<(String, String)> = (0..40).map(|i| (format!("f{i:02}.txt"), format!("word{i:02}"))).collect();
+        let files: Vec<(&str, &str)> = texts.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let (root, index) = project("pause", &files);
+        index.forget();
+        index.pause();
+        assert_eq!(index.refresh("at once").unwrap().indexed, 0);
+        assert!(index.activity().unwrap().paused);
+        // A file saved meanwhile is still followed.
+        assert_eq!(index.update(&[root.join("f03.txt")]).unwrap(), 1);
+        assert_eq!(find(&index, "word03", false, &HashMap::new()), [("f03.txt".into(), 0)]);
+        // A restart remembers what was left to do and why.
+        drop(index);
+        let index = Index::open(&root, Registry::open());
+        assert_eq!(index.refresh("since last time").unwrap().indexed, 39);
+        assert_eq!(index.history()[0].why, "You asked for a new index");
+        assert!(index.activity().is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tidying_copies_entries_without_reading_files() {
+        let (root, index) = project("tidy", &[("a.txt", "alpha"), ("b.txt", "beta"), ("c.txt", "gamma"), ("d.txt", "delta")]);
+        let old = index.snapshot()[0].shard.path.clone();
+        // Changed behind the watcher's back: a copy must still say what was indexed.
+        std::fs::remove_file(root.join("a.txt")).unwrap();
+        std::fs::remove_file(root.join("b.txt")).unwrap();
+        let before = index.snapshot()[0].shard.entries(&HashSet::from([0, 1]));
+        index.update(&[root.join("a.txt"), root.join("b.txt")]).unwrap();
+        let live = index.snapshot();
+        assert_ne!(live[0].shard.path, old);
+        let after = live[0].shard.entries(&HashSet::new());
+        assert_eq!(before.iter().map(|e| (&e.path, &e.trigrams)).collect::<Vec<_>>(), after.iter().map(|e| (&e.path, &e.trigrams)).collect::<Vec<_>>());
+        assert_eq!(find(&index, "gamma", false, &HashMap::new()), [("c.txt".into(), 0)]);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -915,7 +1212,7 @@ mod tests {
         drop(index);
         let again = Index::open(&root, Registry::open());
         assert_eq!(find(&again, "alpha", false, &none), [("new.txt".into(), 0)]);
-        assert_eq!(again.refresh().unwrap().indexed, 0);
+        assert_eq!(again.refresh("since last time").unwrap().indexed, 0);
         let _ = std::fs::remove_dir_all(root);
     }
 }

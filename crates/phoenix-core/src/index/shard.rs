@@ -273,6 +273,40 @@ impl Shard {
         self.map.len()
     }
 
+    /// Everything known about the files that are not in `dead`, to write it again elsewhere without reading them.
+    pub fn entries(&self, dead: &std::collections::HashSet<u32>) -> Vec<Entry> {
+        let mut place = vec![usize::MAX; self.files().len()];
+        let mut out: Vec<Entry> = Vec::with_capacity(place.len() - dead.len().min(place.len()));
+        for (id, file) in self.files().iter().enumerate() {
+            if !dead.contains(&(id as u32)) {
+                place[id] = out.len();
+                out.push(Entry { path: self.file_path(id as u32).to_string(), modified: file.modified, size: file.size, symbols: Vec::new(), trigrams: Vec::new() });
+            }
+        }
+        for s in self.symbols() {
+            if let Some(entry) = out.get_mut(place[s.file as usize]) {
+                entry.symbols.push(Symbol {
+                    name: self.symbol_name(s).to_string(),
+                    kind: s.kind(),
+                    container: self.symbol_container(s).to_string(),
+                    line: s.line,
+                    column: s.column as u32,
+                    end_line: s.end_line,
+                    depth: s.depth,
+                });
+            }
+        }
+        for t in self.trigrams() {
+            let Some(bytes) = self.map.get(self.postings_at() + t.offset as usize..) else { continue };
+            for id in (Decode { bytes, remaining: t.count, value: 0 }) {
+                if let Some(entry) = place.get(id as usize).and_then(|p| out.get_mut(*p)) {
+                    entry.trigrams.push(t.trigram);
+                }
+            }
+        }
+        out
+    }
+
     fn posting(&self, trigram: u32) -> Option<(u32, &[u8])> {
         let table = self.trigrams();
         let record = &table[table.binary_search_by_key(&trigram, |t| t.trigram).ok()?];

@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tree_sitter::{Language, Query};
@@ -69,6 +69,12 @@ pub struct Tool {
     /// Shell command that installs it. Shown to the user, run only when they ask.
     #[serde(default)]
     pub install: Option<String>,
+    /// Where Phoenix can get it, such as `go:golang.org/x/tools/gopls`. See `tools`.
+    #[serde(default)]
+    pub package: Option<String>,
+    /// Other packages it needs beside it.
+    #[serde(default)]
+    pub with: Vec<String>,
     #[serde(default)]
     pub roots: Vec<String>,
     #[serde(default)]
@@ -205,21 +211,43 @@ enum Slot {
     Failed,
 }
 
+/// Which version of a language an index was made with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stamp {
+    pub name: String,
+    pub hash: u64,
+    /// `.go` for an extension, `go.mod` for a whole name.
+    pub files: Vec<String>,
+}
+
+impl Stamp {
+    pub fn covers(&self, path: &str) -> bool {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let extension = name.rsplit_once('.').map(|(_, e)| format!(".{}", e.to_lowercase()));
+        self.files.iter().any(|f| f == name || Some(f) == extension.as_ref())
+    }
+}
+
 /// Every pack that is installed. Reading manifests is cheap; grammars load on first use.
 pub struct Registry {
+    dir: PathBuf,
     packs: RwLock<Vec<(Arc<Manifest>, PathBuf)>>,
     loaded: Mutex<HashMap<String, Slot>>,
 }
 
 impl Registry {
     pub fn open() -> Arc<Self> {
-        let registry = Arc::new(Self { packs: RwLock::new(Vec::new()), loaded: Mutex::new(HashMap::new()) });
+        Self::at(crate::paths::packs_dir())
+    }
+
+    pub fn at(dir: PathBuf) -> Arc<Self> {
+        let registry = Arc::new(Self { dir, packs: RwLock::new(Vec::new()), loaded: Mutex::new(HashMap::new()) });
         registry.reload();
         registry
     }
 
     pub fn reload(&self) {
-        *self.packs.write() = read_packs(&crate::paths::packs_dir());
+        *self.packs.write() = read_packs(&self.dir);
         self.loaded.lock().retain(|_, slot| matches!(slot, Slot::Ready(_)));
     }
 
@@ -277,12 +305,46 @@ impl Registry {
         self.load(&id)
     }
 
-    /// Changes whenever installed packs change, so an index knows its symbols are out of date.
-    pub fn fingerprint(&self) -> u64 {
-        let mut ids: Vec<String> =
-            self.packs.read().iter().map(|(m, _)| format!("{}@{}", m.id, m.version)).collect();
-        ids.sort();
-        ids.join(",").bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+    /// What the index depends on, per language that lists symbols. A language whose stamp stays the same needs
+    /// no new look at its files, whatever happens to the others.
+    pub fn stamps(&self) -> BTreeMap<String, Stamp> {
+        let packs = self.packs.read();
+        let mut out = BTreeMap::new();
+        for (m, dir) in packs.iter() {
+            let Ok(symbols) = std::fs::read(dir.join("symbols.scm")) else { continue };
+            let grammar = std::fs::metadata(dir.join(format!("grammar.{}", std::env::consts::DLL_EXTENSION))).map_or(0, |m| m.len());
+            // Not the version: a new one often changes only the server or the colours.
+            let hash = symbols.iter().chain(&grammar.to_le_bytes()).fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
+            let files = m.extensions.iter().map(|e| format!(".{}", e.to_lowercase())).chain(m.filenames.iter().cloned()).collect();
+            out.insert(m.id.clone(), Stamp { name: m.name.clone(), hash, files });
+        }
+        out
+    }
+
+    /// Brings packs that came with the app up to the ones it carries now. Packs the user has edited stay as they
+    /// are. Gives the names of those that changed.
+    pub fn follow_catalog(&self) -> Vec<String> {
+        self.follow(&catalog())
+    }
+
+    fn follow(&self, shipped: &[(Arc<Manifest>, PathBuf)]) -> Vec<String> {
+        let mut changed = Vec::new();
+        // Copied first: installing takes the same lock.
+        let mine = self.packs.read().clone();
+        for (manifest, installed) in mine {
+            let Some((_, new)) = shipped.iter().find(|(m, _)| m.id == manifest.id) else { continue };
+            let origin = std::fs::read_to_string(installed.join(ORIGIN)).unwrap_or_default();
+            let mut parts = origin.split(' ').map(|p| u64::from_str_radix(p, 16).unwrap_or(0));
+            let (whole, texts) = (parts.next().unwrap_or(0), parts.next());
+            let edited = texts.is_some_and(|t| t != contents(&installed, false));
+            if whole != contents(new, true) && !edited {
+                match self.install_from(new) {
+                    Ok(()) => changed.push(manifest.name.clone()),
+                    Err(error) => log::warn!("updating {}: {error:#}", manifest.name),
+                }
+            }
+        }
+        changed
     }
 
     pub fn install(&self, id: &str) -> Result<()> {
@@ -295,8 +357,8 @@ impl Registry {
         if !manifest.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             bail!("invalid pack id {:?}", manifest.id);
         }
-        let target = crate::paths::packs_dir().join(&manifest.id);
-        let staging = crate::paths::packs_dir().join(format!(".{}.new", manifest.id));
+        let target = self.dir.join(&manifest.id);
+        let staging = self.dir.join(format!(".{}.new", manifest.id));
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging)?;
         for entry in std::fs::read_dir(dir)? {
@@ -316,6 +378,7 @@ impl Registry {
                 std::fs::copy(entry.path(), staging.join(&name))?;
             }
         }
+        std::fs::write(staging.join(ORIGIN), format!("{:x} {:x}", contents(dir, true), contents(dir, false)))?;
         let _ = std::fs::remove_dir_all(&target);
         std::fs::rename(&staging, &target)?;
         self.loaded.lock().remove(&manifest.id);
@@ -348,6 +411,29 @@ pub fn find_for_path<'a>(
     }
     let extension = path.extension()?.to_str()?;
     packs.find(|m| m.extensions.iter().any(|e| e.eq_ignore_ascii_case(extension)))
+}
+
+/// Remembers what a pack was installed from, and what it looked like then.
+const ORIGIN: &str = ".origin";
+
+/// A hash of a pack's files: its texts, and with `grammar` the size of the compiled part as well.
+fn contents(dir: &Path, grammar: bool) -> u64 {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file() && p.file_name().is_some_and(|n| !n.to_string_lossy().starts_with('.'))).collect();
+    files.sort();
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut add = |bytes: &[u8]| bytes.iter().for_each(|b| hash = (hash ^ *b as u64).wrapping_mul(0x100000001b3));
+    for file in files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if name.starts_with("grammar.") {
+            if grammar {
+                add(&std::fs::metadata(&file).map_or(0, |m| m.len()).to_le_bytes());
+            }
+            continue;
+        }
+        add(name.as_bytes());
+        add(&std::fs::read(&file).unwrap_or_default());
+    }
+    hash
 }
 
 fn read_manifest(dir: &Path) -> Result<Manifest> {
@@ -393,4 +479,40 @@ fn load_pack(manifest: Arc<Manifest>, dir: &Path) -> Result<Loaded> {
     let symbols = optional("symbols.scm")?;
     let runnables = optional("runnables.scm")?;
     Ok(Loaded { manifest, language, highlights, styles, symbols, runnables, _library: Some(library) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packs_follow_the_app_unless_edited() {
+        let base = std::env::temp_dir().join(format!("phoenix-test-packs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ship = |id: &str, note: &str| {
+            let dir = base.join("shipped").join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("pack.toml"), format!("id = \"{id}\"\nname = \"{id}\"\ngrammar = \"{id}\"\ndescription = \"{note}\"\n")).unwrap();
+        };
+        let shipped = || read_packs(&base.join("shipped"));
+        ship("a", "one");
+        ship("b", "one");
+        let mine = Registry::at(base.join("mine"));
+        for (_, dir) in shipped() {
+            mine.install_from(&dir).unwrap();
+        }
+        assert!(mine.follow(&shipped()).is_empty());
+        // The app brings new versions of both, but one was edited here.
+        let edited = base.join("mine/b/pack.toml");
+        std::fs::write(&edited, std::fs::read_to_string(&edited).unwrap() + "color = \"#fff\"\n").unwrap();
+        ship("a", "two");
+        ship("b", "two");
+        assert_eq!(mine.follow(&shipped()), ["a"]);
+        assert_eq!(mine.manifest("a").unwrap().description, "two");
+        assert!(mine.follow(&shipped()).is_empty());
+        // Packs installed before this was recorded count as untouched.
+        std::fs::remove_file(base.join("mine/b").join(ORIGIN)).unwrap();
+        assert_eq!(mine.follow(&shipped()), ["b"]);
+        let _ = std::fs::remove_dir_all(base);
+    }
 }

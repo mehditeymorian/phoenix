@@ -225,7 +225,7 @@ pub fn run_stdio(root: &Path) -> Result<()> {
     let refresh = index.clone();
     std::thread::spawn(move || {
         loop {
-            if let Err(error) = refresh.refresh() {
+            if let Err(error) = refresh.refresh("since last time") {
                 log::warn!("index: {error:#}");
             }
             std::thread::sleep(Duration::from_secs(20));

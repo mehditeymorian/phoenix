@@ -20,9 +20,22 @@ IntelliJ keeps [file-based and stub indexes](https://plugins.jetbrains.com/docs/
 
 Declarations come from tree-sitter, so they are syntactic. Types, usages and rename come from the language server.
 
+An index is only useful if people trust it, and they stop trusting one that works for no visible reason. So every run has a reason in plain words ("Go was added", "340 files changed at once, mostly in vendor/"), and the last forty are kept. The state on disk records which version of each language the symbols were made with. When one changes, its files are marked as outdated and nothing else is read. Pieces of the index that are mostly outdated are rewritten from their own contents, not from the source files.
+
+Pausing ends the run instead of holding it. Finished work is already saved, so continuing is an ordinary refresh that finds less to do. The same path makes closing the app during a first index harmless.
+
 ## Language servers on demand
 
 gopls [keeps its own index on disk](https://go.dev/blog/gopls-scalability) since 0.12, so a second semantic index would be waste. What costs memory is having the server running at all. Therefore nothing starts one until something needs types.
+
+## Installing servers and debuggers
+
+Go, npm and pip already solve downloading, checksums and versions, so Phoenix runs them instead of replacing them. Each version goes to a folder of its own under one tools folder, and a link says which is in use. The user's own programs are never changed, and are used when there is none here.
+
+- The exact command is shown before it runs, and it runs in the Run window where its output can be read.
+- npm packages are installed with `--ignore-scripts`. Install scripts are the usual way in for an attack, and none of these packages need them.
+- Names and versions from packs and registries must be plain words before they reach a shell.
+- The version that was replaced stays until the next update.
 
 ## Threads, not async
 

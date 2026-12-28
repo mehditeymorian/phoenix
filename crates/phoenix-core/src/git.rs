@@ -283,7 +283,7 @@ impl Repo {
     }
 }
 
-pub(crate) fn ago(seconds: u64) -> String {
+pub fn ago(seconds: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let days = now.saturating_sub(seconds) / 86400;
     let plural = |n: u64, unit: &str| if n == 1 { format!("1 {unit} ago") } else { format!("{n} {unit}s ago") };

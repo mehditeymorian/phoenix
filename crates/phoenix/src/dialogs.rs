@@ -13,6 +13,7 @@ use gpui::*;
 use phoenix_core::index::{TextHit, TextQuery};
 use phoenix_core::lsp::Position;
 use phoenix_core::pack;
+use phoenix_core::tools::{self, Found, Package};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -560,6 +561,9 @@ struct ThemeEdit {
 pub enum SettingsEvent {
     Close,
     Edit(PathBuf),
+    /// A program to install, and which version if not the newest.
+    Install(pack::Tool, Option<String>),
+    Versions(pack::Tool),
 }
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
@@ -981,35 +985,71 @@ impl SettingsView {
             }
         }
         list.sort_by_key(|(m, _)| (!packs.is_installed(&m.id), m.name.to_lowercase()));
-        div().flex().flex_col().children(list.into_iter().enumerate().map(|(i, (m, dir))| {
+        let known = tools::known_releases();
+        let mut mine: Vec<Package> = Vec::new();
+        for m in packs.installed() {
+            for package in [m.server.as_ref(), m.debugger.as_ref().map(|d| &d.tool)].into_iter().flatten().filter_map(Package::of) {
+                if matches!(tools::find(&package.command), Found::Here { .. }) && !mine.contains(&package) {
+                    mine.push(package);
+                }
+            }
+        }
+        let checking = self.busy.as_deref() == Some("tools");
+        let head = div()
+            .pb(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(div().flex_1().min_w(px(0.)).text_size(px(12.5)).line_height(px(18.)).text_color(theme.muted).child(
+                self.note.clone().unwrap_or_else(|| "Servers and debuggers are separate programs. Phoenix downloads nothing and checks for nothing until you ask.".into()),
+            ))
+            .when(!mine.is_empty(), |d| {
+                d.child(button("check", if checking { "Checking…" } else { "Check for updates" }, false, cx).on_click(cx.listener(move |this, _, _, cx| {
+                    let mine = mine.clone();
+                    this.busy = Some("tools".into());
+                    cx.spawn(async move |this, cx| {
+                        let (found, problems) = cx.background_executor().spawn(async move {
+                            let problems = tools::check(&mine);
+                            let known = tools::known_releases();
+                            let newer = |p: &&Package| matches!((tools::find(&p.command), known.get(&p.command)), (Found::Here { version, .. }, Some(new)) if tools::is_newer(new, &version));
+                            (mine.iter().filter(newer).count(), problems)
+                        }).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.busy = None;
+                            this.note = Some(match (problems.is_empty(), found) {
+                                (false, _) => problems.join("\n"),
+                                (true, 0) => "Everything Phoenix installed is up to date.".into(),
+                                (true, 1) => "One update is available.".into(),
+                                (true, n) => format!("{n} updates are available."),
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                    cx.notify();
+                })))
+            });
+        div().flex().flex_col().child(head).children(list.into_iter().enumerate().map(|(i, (m, dir))| {
             let on = packs.is_installed(&m.id);
-            let mut notes = Vec::new();
-            if let Some(server) = &m.server {
-                let found = phoenix_core::paths::which(&server.command).is_some();
-                notes.push(if found { server.command.clone() } else { format!("{} not installed", server.command) });
+            let mut programs: Vec<(&'static str, pack::Tool)> = Vec::new();
+            if on {
+                programs.extend(m.server.clone().map(|t| ("completion and problems", t)));
+                programs.extend(m.debugger.clone().map(|d| ("debugging", d.tool)));
             }
-            if let Some(debugger) = &m.debugger {
-                notes.push(format!("debugs with {}", debugger.tool.command));
-            }
-            let note = if notes.is_empty() { "Colours, structure and symbols".to_string() } else { notes.join(", ") };
+            let note = match (on, &m.server, &m.debugger) {
+                (_, Some(_), Some(_)) => "Colours, structure, symbols, completion and debugging",
+                (_, Some(_), None) => "Colours, structure, symbols and completion",
+                _ => "Colours, structure and symbols",
+            };
             let id = m.id.clone();
             let busy = self.busy.as_deref() == Some(&m.id);
-            div()
-                .py(px(8.))
+            let row = div()
                 .flex()
                 .items_center()
                 .gap(px(11.))
-                .border_b_1()
-                .border_color(theme.border)
                 .child(file_badge(Some(&m), cx).into_any_element())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(div().text_size(px(13.)).child(m.name.clone()))
-                        .child(div().truncate().text_size(px(12.)).text_color(theme.muted).child(note)),
-                )
-                .child(button(("pack", i), if busy { "Working…" } else if on { "Remove" } else { "Install" }, !on, cx).h(px(25.)).on_click(cx.listener(move |this, _, _, cx| {
+                .child(div().flex_1().min_w(px(0.)).child(div().text_size(px(13.)).child(m.name.clone())).when(programs.is_empty(), |d| d.child(div().truncate().text_size(px(12.)).text_color(theme.muted).child(note))))
+                .child(button(("pack", i), if busy { "Working…" } else if on { "Remove" } else { "Add" }, !on, cx).h(px(25.)).on_click(cx.listener(move |this, _, _, cx| {
                     let (packs, id, dir) = (this.project.read(cx).packs.clone(), id.clone(), dir.clone());
                     this.busy = Some(id.clone());
                     let project = this.project.clone();
@@ -1026,8 +1066,75 @@ impl SettingsView {
                     })
                     .detach();
                     cx.notify();
-                })))
+                })));
+            div()
+                .py(px(8.))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(row)
+                .children(programs.into_iter().enumerate().map(|(k, (what, program))| self.program_row(i * 4 + k, what, program, &known, cx)).collect::<Vec<_>>())
         }))
+    }
+
+    /// One server or debugger: where it comes from, and what can be done about it.
+    fn program_row(&self, i: usize, what: &'static str, program: pack::Tool, known: &std::collections::BTreeMap<String, String>, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::of(cx).clone();
+        let command = program.command.clone();
+        let ours = Package::of(&program).is_some();
+        let small = |id: &'static str, label: String, primary: bool, cx: &mut Context<Self>| button((id, i), label, primary, cx).h(px(23.)).px(px(9.)).text_size(px(12.));
+        let install = |id: &'static str, label: String, version: Option<String>, primary: bool, cx: &mut Context<Self>| {
+            let program = program.clone();
+            small(id, label, primary, cx).on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::Install(program.clone(), version.clone()))))
+        };
+        let versions = |cx: &mut Context<Self>| {
+            let program = program.clone();
+            small("versions", "Versions…".into(), false, cx).on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::Versions(program.clone()))))
+        };
+        let (state, buttons): (String, Vec<Stateful<Div>>) = match tools::find(&command) {
+            Found::Here { version, before } => {
+                let newer = known.get(&command).filter(|new| tools::is_newer(new, &version)).cloned();
+                let mut buttons = Vec::new();
+                let kept = newer.is_some() && newer == before;
+                if let Some(new) = newer.filter(|_| !kept) {
+                    buttons.push(install("update", format!("Update to {new}"), Some(new), true, cx));
+                }
+                if let Some(before) = before {
+                    let command = command.clone();
+                    buttons.push(small("back", if kept { format!("Update to {before}") } else { format!("Use {before}") }, kept, cx).on_click(cx.listener(move |this, _, _, cx| {
+                        this.note = tools::select(&command, &before).err().map(|e| format!("{e:#}"));
+                        this.changed_program(&command, cx);
+                    })));
+                }
+                buttons.push(versions(cx));
+                let command = command.clone();
+                buttons.push(small("drop", "Remove".into(), false, cx).on_click(cx.listener(move |this, _, _, cx| {
+                    this.note = tools::remove(&command).err().map(|e| format!("{e:#}"));
+                    this.changed_program(&command, cx);
+                })));
+                (version, buttons)
+            }
+            Found::Theirs(path) => (format!("yours, in {}", path.parent().unwrap_or(&path).display()), if ours { vec![versions(cx)] } else { Vec::new() }),
+            Found::Missing if ours || program.install.is_some() => (format!("needed for {what}"), vec![install("install", "Install…".into(), None, true, cx)]),
+            Found::Missing => (format!("needed for {what}, not on your PATH"), Vec::new()),
+        };
+        div()
+            .pt(px(6.))
+            .pl(px(33.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(12.))
+            .child(div().flex_none().font_family(CODE_FONT).child(command))
+            .child(div().flex_1().min_w(px(0.)).truncate().text_color(theme.muted).child(state))
+            .children(buttons)
+    }
+
+    fn changed_program(&mut self, command: &str, cx: &mut Context<Self>) {
+        self.project.update(cx, |p, _| {
+            p.servers.stop(command);
+            p.servers.retry();
+        });
+        cx.notify();
     }
 }
 

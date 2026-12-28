@@ -17,5 +17,6 @@ pub mod rpc;
 pub mod run;
 pub mod secrets;
 pub mod syntax;
+pub mod tools;
 pub mod usage;
 pub mod vcs;

@@ -21,7 +21,7 @@ source = pathlib.Path(__file__).resolve().parent.parent
 listed = re.findall(r'^        "[A-Z]\w+", "([^"]+)", [\w:]+;', (source / "crates/phoenix/src/keymap.rs").read_text(), re.M)
 work = pathlib.Path(tempfile.mkdtemp())
 display = f":{os.getpid() % 500 + 100}"
-env = dict(os.environ, DISPLAY=display, PHOENIX_CATALOG=packs, PHOENIX_CONFIG=str(work / "config"), PHOENIX_CACHE=str(work / "cache"),
+env = dict(os.environ, DISPLAY=display, PHOENIX_CATALOG=packs, PHOENIX_CONFIG=str(work / "config"), PHOENIX_CACHE=str(work / "cache"), PHOENIX_TOOLS=str(work / "tools"),
            SHELL="/bin/bash", RUST_BACKTRACE="1", GIT_CONFIG_GLOBAL=os.devnull)
 env.pop("WAYLAND_DISPLAY", None)
 

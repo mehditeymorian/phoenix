@@ -19,6 +19,14 @@ pub fn cache_dir() -> PathBuf {
     if cfg!(target_os = "macos") { home().join("Library/Caches/phoenix-ide") } else { home().join(".cache/phoenix-ide") }
 }
 
+/// Language servers and debuggers that Phoenix installed. Large, and easily fetched again.
+pub fn tools_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("PHOENIX_TOOLS") {
+        return dir.into();
+    }
+    if cfg!(target_os = "macos") { home().join("Library/Application Support/phoenix-ide/tools") } else { home().join(".local/share/phoenix-ide/tools") }
+}
+
 /// Installed language packs.
 pub fn packs_dir() -> PathBuf {
     config_dir().join("packs")
@@ -62,8 +70,9 @@ pub fn which(program: &str) -> Option<PathBuf> {
 }
 
 pub fn search_path() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> =
-        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    // What the user installed through Phoenix comes first. It holds only servers and debuggers.
+    let mut dirs = vec![tools_dir().join("bin")];
+    dirs.extend(std::env::var_os("PATH").iter().flat_map(std::env::split_paths));
     let home = home();
     let extra = [
         home.join("go/bin"),

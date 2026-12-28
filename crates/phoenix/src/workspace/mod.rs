@@ -6,6 +6,7 @@ mod git;
 pub mod layout;
 mod navigate;
 mod plugin;
+mod tools;
 mod view;
 
 use crate::agent::AgentPanel;
@@ -296,7 +297,8 @@ impl Workspace {
         // With two windows on a project, the one in use answers.
         let front = self.project.read(cx).front == Some(cx.entity_id());
         match event {
-            ProjectEvent::Error(_) | ProjectEvent::Notice(_) | ProjectEvent::Paused(..) | ProjectEvent::Conflicts if !front => {}
+            ProjectEvent::Error(_) | ProjectEvent::Needs(_) | ProjectEvent::Notice(_) | ProjectEvent::Paused(..) | ProjectEvent::Conflicts if !front => {}
+            ProjectEvent::Needs(program) => self.install_tool(program.clone(), None, window, cx),
             ProjectEvent::Error(text) => self.show_toast(text.clone(), true, cx),
             ProjectEvent::Notice(text) => self.show_toast(text.clone(), false, cx),
             ProjectEvent::Paused(path, line) => {
@@ -898,11 +900,16 @@ impl Workspace {
         let view = cx.new(|cx| SettingsView::new(project, page, cx));
         let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
             this.dismiss(window, cx);
-            if let SettingsEvent::Edit(path) = event {
-                if !path.exists() {
-                    crate::settings::Settings::change(cx, |_| {});
+            match event {
+                SettingsEvent::Edit(path) => {
+                    if !path.exists() {
+                        crate::settings::Settings::change(cx, |_| {});
+                    }
+                    this.open_path(path, None, false, window, cx);
                 }
-                this.open_path(path, None, false, window, cx);
+                SettingsEvent::Install(program, version) => this.install_tool(program.clone(), version.clone(), window, cx),
+                SettingsEvent::Versions(program) => this.pick_tool_version(program.clone(), window, cx),
+                SettingsEvent::Close => {}
             }
         });
         let focus = view.read(cx).focus.clone();

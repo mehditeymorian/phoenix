@@ -42,6 +42,8 @@ pub enum ProjectEvent {
     /// Text from the debugged program.
     DebugOutput(String),
     Error(String),
+    /// Something was asked for that needs a program which is not installed.
+    Needs(phoenix_core::pack::Tool),
     Notice(String),
     /// The debugger stopped here.
     Paused(PathBuf, u32),
@@ -85,7 +87,7 @@ pub struct Project {
     pub run: Option<Config>,
     pub debug: Option<DebugState>,
     pub server_status: HashMap<String, lsp::Status>,
-    pub indexing: Option<(usize, usize)>,
+    pub indexing: Option<index::Activity>,
     /// Phoenix's own memory and each helper's, refreshed every few seconds.
     pub memory: u64,
     pub engines: Vec<(String, lsp::Status, u64)>,
@@ -272,21 +274,17 @@ impl Project {
             while let Some(paths) = changes.next().await {
                 let ignored = this.update(cx, |this: &mut Self, _| this.ignored.clone()).ok().flatten();
                 let index = watched.clone();
-                let relevant = cx
+                let (relevant, many) = cx
                     .background_executor()
                     .spawn(async move {
                         let files: Vec<PathBuf> =
                             paths.into_iter().filter(|p| ignored.as_ref().is_none_or(|i| !i.matches(p, p.is_dir()))).collect();
                         // New folders arrive as one event; compare everything then.
-                        let result = if files.iter().any(|p| p.is_dir()) || files.len() > 300 {
-                            index.refresh().map(|_| ())
-                        } else {
-                            index.update(&files).map(|_| ())
-                        };
-                        if let Err(error) = result {
+                        let many = files.iter().any(|p| p.is_dir()) || files.len() > 300;
+                        if !many && let Err(error) = index.update(&files) {
                             log::warn!("index: {error:#}");
                         }
-                        files
+                        (files, many)
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
@@ -296,6 +294,9 @@ impl Project {
                         }
                     }
                     this.refresh_git(cx);
+                    if many {
+                        this.catch_up("at once", cx);
+                    }
                     cx.emit(ProjectEvent::Files);
                 });
             }
@@ -308,31 +309,32 @@ impl Project {
                 this.refresh_git(cx);
             });
         }));
-        self.catch_up(cx);
+        self.catch_up("since last time", cx);
     }
 
     /// Brings the index up to date in the background, reporting progress.
-    pub fn catch_up(&mut self, cx: &mut Context<Self>) {
+    pub fn catch_up(&mut self, when: &'static str, cx: &mut Context<Self>) {
         let Some(index) = self.index.clone() else { return };
         let packs = self.packs.clone();
         let progress = index.clone();
         self._tasks.push(cx.spawn(async move |this, cx| {
             let work = cx.background_executor().spawn(async move {
                 index::background_priority();
-                let result = index.refresh();
+                let result = index.refresh(when);
                 let runs = run::discover(&index, &packs);
                 index::release_memory();
                 (result, runs)
             });
             let ticker = this.update(cx, |_, cx| {
                 cx.spawn(async move |this: WeakEntity<Self>, cx| {
-                    use std::sync::atomic::Ordering;
                     loop {
                         cx.background_executor().timer(Duration::from_millis(120)).await;
-                        let (pending, total) = (progress.pending.load(Ordering::Acquire), progress.total.load(Ordering::Acquire));
+                        let now = progress.activity().filter(|a| a.total > 200);
                         let _ = this.update(cx, |this, cx| {
-                            this.indexing = (total > 200).then_some((total - pending.min(total), total));
-                            cx.notify();
+                            if this.indexing != now {
+                                this.indexing = now;
+                                cx.notify();
+                            }
                         });
                     }
                 })
@@ -340,7 +342,7 @@ impl Project {
             let (result, runs) = work.await;
             drop(ticker);
             let _ = this.update(cx, |this, cx| {
-                this.indexing = None;
+                this.indexing = this.index.as_ref().and_then(|i| i.activity()).filter(|a| a.paused);
                 if let Err(error) = result {
                     cx.emit(ProjectEvent::Error(format!("Indexing failed: {error:#}")));
                 }
@@ -355,15 +357,32 @@ impl Project {
         }));
     }
 
+    /// Stops indexing until asked to go on. What is done so far stays usable.
+    pub fn pause_indexing(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.index.clone() else { return };
+        if index.is_paused() {
+            index.resume();
+            self.catch_up("while indexing was paused", cx);
+        } else {
+            index.pause();
+        }
+        self.indexing = index.activity();
+        cx.notify();
+    }
+
+    pub fn rebuild_index(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.index.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().spawn(async move { (index.resume(), index.forget()) }).await;
+            let _ = this.update(cx, |this, cx| this.catch_up("since", cx));
+        })
+        .detach();
+    }
+
     /// After packs were installed or removed.
     pub fn packs_changed(&mut self, cx: &mut Context<Self>) {
         self.servers.retry();
-        if let Some(root) = self.root.clone() {
-            if let Some(index) = self.index.take() {
-                index.stop();
-            }
-            self.open_index(root, cx);
-        }
+        self.catch_up("at once", cx);
         cx.emit(ProjectEvent::Files);
         cx.notify();
     }
@@ -888,10 +907,6 @@ impl Project {
         let Some(template) = debugger.launch.get(&config.kind).cloned() else {
             return cx.emit(ProjectEvent::Error(format!("{} cannot be debugged yet", config.name)));
         };
-        if phoenix_core::paths::which(&debugger.tool.command).is_none() {
-            let hint = debugger.tool.install.map(|i| format!(" Install it with: {i}")).unwrap_or_default();
-            return cx.emit(ProjectEvent::Error(format!("{} is not installed.{hint}", debugger.tool.command)));
-        }
         let arguments = dap::launch_arguments(&template, &config.cwd, config.file.as_deref(), &config.symbol);
         self.debug_with(debugger, "launch", arguments, config, cx);
     }
@@ -913,6 +928,9 @@ impl Project {
     }
 
     fn debug_with(&mut self, debugger: phoenix_core::pack::Debugger, request: &'static str, arguments: serde_json::Value, config: Config, cx: &mut Context<Self>) {
+        if phoenix_core::paths::which(&debugger.tool.command).is_none() {
+            return cx.emit(ProjectEvent::Needs(debugger.tool));
+        }
         let (sender, mut events) = futures::channel::mpsc::unbounded();
         self.cursor_stop = None;
         let (cwd, breakpoints) = (config.cwd.clone(), self.effective_breakpoints());
