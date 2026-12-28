@@ -76,8 +76,8 @@ impl Focusable for Terminal {
 
 impl Terminal {
     /// Runs `command` through the login shell, or an interactive shell when None.
-    pub fn new(title: String, command: Option<&str>, cwd: &Path, cx: &mut Context<Self>) -> anyhow::Result<Self> {
-        let (sender, mut events) = futures::channel::mpsc::unbounded();
+    pub fn open(title: String, command: Option<&str>, cwd: &Path, cx: &mut App) -> anyhow::Result<Entity<Self>> {
+        let (sender, events) = futures::channel::mpsc::unbounded();
         let grid = Grid { columns: 100, lines: 24 };
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
         let args = match command {
@@ -98,6 +98,20 @@ impl Terminal {
         let event_loop = EventLoop::new(term.clone(), proxy, pty, true, false)?;
         let channel = event_loop.channel();
         event_loop.spawn();
+        let cwd = cwd.to_path_buf();
+        Ok(cx.new(|cx| Self::new(title, term, channel, events, grid, cwd, cx)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        title: String,
+        term: Arc<FairMutex<Term<Proxy>>>,
+        channel: EventLoopSender,
+        mut events: futures::channel::mpsc::UnboundedReceiver<TermEvent>,
+        grid: Grid,
+        cwd: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let task = cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             while let Some(first) = events.next().await {
@@ -118,11 +132,11 @@ impl Terminal {
                 cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
             }
         });
-        Ok(Self {
+        Self {
             term,
             sender: channel,
             grid,
-            cwd: cwd.to_path_buf(),
+            cwd,
             title,
             exited: None,
             focus: cx.focus_handle(),
@@ -131,7 +145,7 @@ impl Terminal {
             selecting: false,
             scroll_rest: 0.,
             _events: task,
-        })
+        }
     }
 
     fn on_event(&mut self, event: TermEvent, cx: &mut Context<Self>) {
