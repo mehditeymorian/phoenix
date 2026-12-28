@@ -4,7 +4,7 @@
     tools/build-packs OUT            for this machine
     tools/build-packs OUT --macos    for Apple silicon, from any system (needs zig, except on a Mac)
 """
-import io, os, shutil, subprocess, sys, tarfile, urllib.request
+import io, os, shutil, subprocess, sys, tarfile, tempfile, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -15,14 +15,22 @@ cache = os.environ.get("PHOENIX_GRAMMARS", os.path.expanduser("~/.cache/phoenix-
 os.makedirs(cache, exist_ok=True)
 
 
+def fetch(crate, version):
+    folder = f"{cache}/{crate}-{version}"
+    if os.path.isdir(folder):
+        return
+    url = f"https://static.crates.io/crates/{crate}/{crate}-{version}.crate"
+    request = urllib.request.Request(url, headers={"User-Agent": "phoenix-build"})
+    # Unpacked beside its place and moved there whole, so a half-written folder is never taken for a finished one.
+    with tempfile.TemporaryDirectory(dir=cache) as staging:
+        with urllib.request.urlopen(request) as response:
+            tarfile.open(fileobj=io.BytesIO(response.read())).extractall(staging, filter="data")
+        os.rename(f"{staging}/{crate}-{version}", folder)
+
+
 def build(line):
     pack, crate, version, source = line.split()
     folder = f"{cache}/{crate}-{version}"
-    if not os.path.isdir(folder):
-        url = f"https://static.crates.io/crates/{crate}/{crate}-{version}.crate"
-        request = urllib.request.Request(url, headers={"User-Agent": "phoenix-build"})
-        with urllib.request.urlopen(request) as response:
-            tarfile.open(fileobj=io.BytesIO(response.read())).extractall(cache, filter="data")
     target = f"{out}/{pack}"
     shutil.rmtree(target, ignore_errors=True)
     shutil.copytree(f"{root}/packs/{pack}", target)
@@ -42,5 +50,7 @@ def build(line):
 
 lines = [l for l in open(f"{root}/packs/grammars.txt") if l.strip() and not l.startswith("#")]
 with ThreadPoolExecutor(3) as pool:
+    # Each once, before anything is built: TypeScript and TSX come from the same one.
+    list(pool.map(lambda c: fetch(*c), {tuple(l.split()[1:3]) for l in lines}))
     for result in pool.map(build, lines):
         print(result)
