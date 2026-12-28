@@ -43,7 +43,7 @@ pub enum EditorEvent {
     ToggleBreakpoint(u32),
     RunMenu(u32, Point<Pixels>),
     GoToDefinition,
-    ShowChange(u32),
+    ShowChange,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -302,12 +302,6 @@ impl Editor {
         let offset = self.buffer.read(cx).offset(position);
         self.goal = None;
         self.select(vec![Selection::caret(offset)], Reveal::Center, cx);
-    }
-
-    pub fn go_to_range(&mut self, start: Position, end: Position, cx: &mut Context<Self>) {
-        let buffer = self.buffer.read(cx);
-        let (anchor, head) = (buffer.offset(start), buffer.offset(end));
-        self.select(vec![Selection { anchor, head }], Reveal::Center, cx);
     }
 
     fn unfold_carets(&mut self, cx: &App) {
@@ -1278,7 +1272,7 @@ impl Editor {
         self.goal = None;
         self.grown.clear();
         let modifiers = event.modifiers;
-        if self.mode == Mode::Code && modifiers.secondary() && !modifiers.alt && !modifiers.shift {
+        if self.mode == Mode::Code && modifiers.secondary(cx) && !modifiers.alt && !modifiers.shift {
             self.select(vec![Selection::caret(offset)], Reveal::Fit, cx);
             return cx.emit(EditorEvent::GoToDefinition);
         }

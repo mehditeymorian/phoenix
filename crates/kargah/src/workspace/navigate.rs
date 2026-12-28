@@ -14,7 +14,7 @@ fn glyph(name: &'static str) -> Rc<dyn Fn(&App) -> AnyElement> {
 }
 
 fn item(icon: Rc<dyn Fn(&App) -> AnyElement>, label: impl Into<String>, detail: impl Into<String>, choose: impl Fn(&mut Window, &mut App) + 'static) -> Item {
-    Item { icon, label: label.into(), positions: Vec::new(), detail: detail.into(), right: String::new(), mono: false, group: None, choose: Rc::new(choose) }
+    Item { icon, label: label.into(), positions: Vec::new(), detail: detail.into(), right: String::new(), mono: false, choose: Rc::new(choose) }
 }
 
 impl Workspace {

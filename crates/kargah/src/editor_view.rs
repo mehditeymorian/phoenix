@@ -5,6 +5,7 @@ use crate::editor::{Card, Editor, EditorEvent, Mode, Reveal};
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui::{icon, popup};
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use kargah_core::lsp::Severity;
 use std::ops::Range;
@@ -134,12 +135,6 @@ pub struct Prepared {
     content_height: f32,
 }
 
-impl IntoElement for EditorElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 fn code_font() -> Font {
     Font { features: FontFeatures::disable_ligatures(), ..font(CODE_FONT) }
@@ -165,7 +160,7 @@ impl Element for EditorElement {
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Prepared {
-        let settings = Settings::of(cx);
+        let settings = Settings::of(cx).clone();
         let theme = Theme::of(cx).clone();
         let mode = self.editor.read(cx).mode;
         let code = mode == Mode::Code;
@@ -569,7 +564,7 @@ impl EditorElement {
                         let runnable = buffer.runnables.iter().any(|r| r.line == line);
                         let changed = buffer.hunks.iter().any(|h| h.new.contains(&line) || (h.new.is_empty() && h.new.start == line));
                         if x > layout.text_left - px(8.) && changed {
-                            cx.emit(EditorEvent::ShowChange(line));
+                            cx.emit(EditorEvent::ShowChange);
                         } else if x > layout.text_left - px(20.) {
                             e.toggle_fold_at(line, cx);
                         } else if x > layout.text_left - px(38.) && runnable {
@@ -587,7 +582,7 @@ impl EditorElement {
             }
         });
         window.on_mouse_event({
-            let (editor, layout) = (editor.clone(), layout.clone());
+            let (editor, layout, text_box) = (editor.clone(), layout.clone(), text_box.clone());
             move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
@@ -649,11 +644,11 @@ impl EditorElement {
                 }
             }
         });
-        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !text_box.should_handle_scroll(window) {
                 return;
             }
-            let delta = event.delta.pixel_delta(layout.line_height);
+            let delta = event.delta.pixel_delta(layout.line_height, layout.bounds.size);
             editor.update(cx, |e, cx| {
                 if e.mode == Mode::Line {
                     return;
@@ -824,7 +819,7 @@ impl EntityInputHandler for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut context = KeyContext::new_with_defaults();
+        let mut context = KeyContext::default();
         context.add("Editor");
         context.add(match self.mode {
             Mode::Code => "code",
@@ -869,7 +864,7 @@ impl Editor {
                         div()
                             .id(i)
                             .h(px(24.))
-                            .mx(px(4.))
+                            .w_full()
                             .px(px(6.))
                             .flex()
                             .items_center()
@@ -911,7 +906,7 @@ impl Editor {
                     })
                     .collect()
             }),
-        )
+        ).px(px(6.))
         .track_scroll(&scroll)
         .h(px(24. * count.min(10) as f32));
         let footer = div()
@@ -923,7 +918,7 @@ impl Editor {
             .border_color(theme.border)
             .text_size(px(11.))
             .text_color(theme.faint)
-            .child("Enter to insert, Tab to replace");
+            .child("Enter or Tab to insert");
         let view = popup(cx).w(px(480.)).pt(px(4.)).flex().flex_col().gap(px(4.)).child(list).child(footer);
         Some(floating(at, line_height, view))
     }

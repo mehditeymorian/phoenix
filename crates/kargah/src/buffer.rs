@@ -414,10 +414,6 @@ impl Buffer {
         }
     }
 
-    pub fn head(&self) -> Option<Arc<str>> {
-        self.head.clone()
-    }
-
     /// Structure, run marks and change marks, computed off the main thread shortly after typing stops.
     fn analyse(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let (pack, head) = (self.pack.clone(), self.head.clone());

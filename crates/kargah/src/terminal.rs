@@ -307,7 +307,7 @@ impl Render for Terminal {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
                     let (cell, side) = this.cell_at(event.position);
-                    if event.modifiers.secondary()
+                    if event.modifiers.secondary(cx)
                         && let Some((path, line)) = this.link_at(cell)
                     {
                         return cx.emit(TerminalEvent::Open(path, line));
@@ -346,8 +346,8 @@ impl Render for Terminal {
                     }
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
-                this.scroll_rest += f32::from(event.delta.pixel_delta(this.cell.height).y) / f32::from(this.cell.height);
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                this.scroll_rest += f32::from(event.delta.pixel_delta(this.cell.height, size(px(0.), this.cell.height * this.grid.lines as f32)).y) / f32::from(this.cell.height);
                 let lines = this.scroll_rest.trunc();
                 this.scroll_rest -= lines;
                 this.term.lock().scroll_display(Scroll::Delta(lines as i32));
@@ -361,12 +361,6 @@ struct Screen {
     terminal: Entity<Terminal>,
 }
 
-impl IntoElement for Screen {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for Screen {
     type RequestLayoutState = ();

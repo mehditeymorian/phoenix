@@ -3,7 +3,6 @@ use crate::assets::CODE_FONT;
 use crate::theme::{self, Theme};
 use gpui::*;
 use kargah_core::{pack::Manifest, syntax::SymbolKind};
-use std::rc::Rc;
 
 pub fn icon(name: &str, color: Hsla) -> Svg {
     svg().path(format!("icons/{name}.svg")).size(px(16.)).flex_none().text_color(color)
@@ -204,8 +203,6 @@ impl Render for NoDrag {
         div()
     }
 }
-
-pub type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Runs a callback-style engine request and hands its answer to async UI code.
 pub fn ask<T: Send + 'static>(start: impl FnOnce(Box<dyn FnOnce(T) + Send>)) -> futures::channel::oneshot::Receiver<T> {

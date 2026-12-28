@@ -3,6 +3,7 @@ use crate::project::{Project, ProjectEvent};
 use crate::theme::Theme;
 use crate::ui::*;
 use crate::workspace::{MenuItem, Workspace};
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -232,7 +233,7 @@ impl Render for Tree {
                         div()
                             .id(i)
                             .h(px(25.))
-                            .mx(px(6.))
+                            .w_full()
                             .pl(px(4. + row.depth as f32 * 15.))
                             .pr(px(6.))
                             .flex()
@@ -253,7 +254,7 @@ impl Render for Tree {
                     })
                     .collect()
             }),
-        )
+        ).px(px(6.))
         .track_scroll(&self.list)
         .flex_1();
         div()

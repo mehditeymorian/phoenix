@@ -5,6 +5,7 @@ use crate::project::Project;
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui::{button, icon_button};
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use kargah_core::git::{self, Hunk};
 use kargah_core::syntax;

@@ -1,5 +1,6 @@
 //! Draws the window: title bar, stripes of tool buttons, islands, status bar and popups.
 use super::*;
+use gpui::prelude::FluentBuilder as _;
 use crate::assets::CODE_FONT;
 use crate::editor;
 use crate::keymap::*;
@@ -727,6 +728,7 @@ impl Workspace {
             BiggerText => |t, _w, cx| t.resize_text(1., cx);
             SmallerText => |t, _w, cx| t.resize_text(-1., cx);
             AskAgent => |t, w, cx| t.ask_agent(None, w, cx);
+            About => |t, w, cx| t.confirm(concat!("Kargah ", env!("CARGO_PKG_VERSION")), "A native, light IDE for any language. Open source under the Apache License 2.0.", "OK", w, cx, |_, _, _| {});
             Preferences => |t, w, cx| t.open_settings(Page::Appearance, w, cx);
             LanguagePacks => |t, w, cx| t.open_settings(Page::Languages, w, cx);
             Engines => |t, w, cx| { let s = w.viewport_size(); t.engine_menu(point(s.width - px(300.), s.height - px(30.)), w, cx) };
@@ -807,7 +809,7 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .bg(theme.frame)
             .text_color(theme.text)
-            .font_family(crate::assets::UI_FONT)
+            .font(Font { features: FontFeatures::disable_ligatures(), ..font(crate::assets::UI_FONT) })
             .text_size(px(13.))
             .line_height(px(18.))
             .on_modifiers_changed(cx.listener(Self::modifiers))

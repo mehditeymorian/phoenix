@@ -368,7 +368,7 @@ impl Workspace {
             }
             EditorEvent::RunMenu(line, at) => self.run_menu(editor, *line, *at, window, cx),
             EditorEvent::GoToDefinition => self.locate("textDocument/definition", window, cx),
-            EditorEvent::ShowChange(_) => {
+            EditorEvent::ShowChange => {
                 let repo = self.project.read(cx).repo.clone();
                 if let (Some(repo), Some(path)) = (repo, path)
                     && let Ok(relative) = path.strip_prefix(&repo.root)

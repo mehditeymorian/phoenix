@@ -17,7 +17,7 @@ pub struct Config {
     pub symbol: String,
 }
 
-/// Fills `{file}`, `{dir}`, `{name}`, `{rel_dir}`, `{stem}` and `{root}`.
+/// Fills `{file}`, `{dir}`, `{name}`, `{rel_dir}`, `{stem}`, `{root}` and `{tmp}`.
 pub fn fill(template: &str, root: &Path, file: Option<&Path>, name: &str, quote: bool) -> String {
     let quoted = |text: &str| if quote { shell_quote(text) } else { text.to_string() };
     let dir = file.and_then(Path::parent).unwrap_or(root);
@@ -31,6 +31,7 @@ pub fn fill(template: &str, root: &Path, file: Option<&Path>, name: &str, quote:
         .replace("{rel_dir}", &quoted(&relative))
         .replace("{stem}", &quoted(&stem))
         .replace("{root}", &quoted(&root.to_string_lossy()))
+        .replace("{tmp}", &quoted(std::env::temp_dir().to_string_lossy().trim_end_matches('/')))
         .replace("{name}", &if quote { name.replace(['\'', '"', '`', '$', ';', '\\'], "") } else { name.to_string() })
 }
 

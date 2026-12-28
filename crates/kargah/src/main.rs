@@ -64,7 +64,6 @@ fn main() {
         keymap::bind(cx);
         keymap::menus(cx);
         cx.on_action(|_: &keymap::Quit, cx| cx.quit());
-        cx.on_action(|_: &keymap::About, cx| cx.open_url("https://github.com/kargah-ide/kargah"));
         cx.on_action(|_: &keymap::OpenFolder, cx| {
             let paths = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
             cx.spawn(async move |cx| {

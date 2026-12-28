@@ -8,6 +8,7 @@ use crate::project::Project;
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui::*;
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use kargah_core::index::{TextHit, TextQuery};
 use kargah_core::lsp::Position;
@@ -280,7 +281,7 @@ impl Render for FindDialog {
                         div()
                             .id(i)
                             .h(px(25.))
-                            .mx(px(6.))
+                            .w_full()
                             .px(px(8.))
                             .flex()
                             .items_center()
@@ -303,7 +304,7 @@ impl Render for FindDialog {
                     })
                     .collect()
             }),
-        )
+        ).px(px(6.))
         .track_scroll(&self.list)
         .size_full();
         let path = self.hits.get(self.selected).map(|h| h.path.clone()).unwrap_or_default();
@@ -803,8 +804,9 @@ impl Render for SettingsView {
 
 /// The shortcut for a command, as the platform writes it.
 pub fn shortcut(action: &dyn Action, cx: &App) -> Option<String> {
+    let os = if cfg!(target_os = "macos") { OperatingSystem::Mac } else { OperatingSystem::Linux };
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
     let binding = keymap.bindings_for_action(action).last()?;
-    Some(binding.keystrokes().iter().map(|k| k.to_string()).collect::<Vec<_>>().join(" "))
+    Some(binding.keystrokes().iter().map(|k| k.display(os).to_string()).collect::<Vec<_>>().join(" "))
 }

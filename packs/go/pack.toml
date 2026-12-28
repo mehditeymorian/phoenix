@@ -29,8 +29,8 @@ install = "go install github.com/go-delve/delve/cmd/dlv@latest"
 transport = "tcp"
 
 [debugger.launch]
-main = { mode = "debug", program = "{dir}", cwd = "{root}" }
-test = { mode = "test", program = "{dir}", args = ["-test.run", "^{name}$", "-test.v"] }
+main = { outputMode = "remote", mode = "debug", program = "{dir}", output = "{tmp}/kargah-debug", cwd = "{root}" }
+test = { outputMode = "remote", mode = "test", program = "{dir}", output = "{tmp}/kargah-debug-test", args = ["-test.run", "^{name}$", "-test.v"] }
 
 [[run]]
 kind = "main"

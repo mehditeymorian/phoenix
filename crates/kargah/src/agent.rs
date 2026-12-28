@@ -7,10 +7,10 @@ use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::ui::*;
 use crate::workspace::Workspace;
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use kargah_core::acp::{self, Agent, AgentSpec, Attachment, Choice, Event, ToolCall};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 actions!(agent, [Send, NewLine]);
@@ -683,8 +683,8 @@ impl Render for AgentPanel {
             .min_h(px(0.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, _| {
-                if f32::from(event.delta.pixel_delta(px(16.)).y) > 0. {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
+                if f32::from(event.delta.pixel_delta(px(16.), this.scroll.bounds().size).y) > 0. {
                     this.stick = false;
                 } else {
                     this.stick = f32::from(this.scroll.max_offset().y + this.scroll.offset().y) < 60.;
@@ -816,7 +816,3 @@ impl Render for AgentPanel {
     }
 }
 
-/// Where a changed file lives on disk.
-pub fn repo_path(project: &Project, relative: &str) -> Option<PathBuf> {
-    project.repo.as_ref().map(|r| r.root.join(relative))
-}

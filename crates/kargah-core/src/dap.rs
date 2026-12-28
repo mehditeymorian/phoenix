@@ -78,6 +78,10 @@ impl Session {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
+            // Nothing reads the adapter's own output, and a full pipe would stall it.
+            if let Some(mut stdout) = child.stdout.take() {
+                std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
+            }
             let stream = stream.with_context(|| format!("{} did not open its port", debugger.tool.command))?;
             (Box::new(stream.try_clone()?), Box::new(stream))
         } else {

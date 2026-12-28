@@ -4,6 +4,7 @@ use crate::assets::CODE_FONT;
 use crate::editor::{self, Editor, EditorEvent};
 use crate::theme::Theme;
 use crate::ui::{matched_text, popup};
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use std::ops::Range;
 use std::rc::Rc;
@@ -20,8 +21,6 @@ pub struct Item {
     pub detail: String,
     pub right: String,
     pub mono: bool,
-    /// Starts a group with this title.
-    pub group: Option<String>,
     pub choose: Choose,
 }
 
@@ -184,7 +183,7 @@ impl Render for Picker {
                         div()
                             .id(i)
                             .h(px(ROW))
-                            .mx(px(6.))
+                            .w_full()
                             .px(px(10.))
                             .flex()
                             .items_center()
@@ -198,7 +197,7 @@ impl Render for Picker {
                             .child(
                                 div()
                                     .flex_shrink_1()
-                                    .min_w(px(60.))
+                                    .min_w(px(0.))
                                     .truncate()
                                     .when(item.mono, |d| d.font_family(CODE_FONT).text_size(px(12.5)))
                                     .child(matched_text(&item.label, &item.positions, cx)),
@@ -215,7 +214,7 @@ impl Render for Picker {
                     })
                     .collect()
             }),
-        )
+        ).px(px(6.))
         .track_scroll(&self.list)
         .h(px(ROW * count.clamp(1, 14) as f32));
         let body = if count == 0 {

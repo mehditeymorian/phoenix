@@ -5,9 +5,10 @@ use crate::project::{Project, ProjectEvent};
 use crate::theme::Theme;
 use crate::ui::*;
 use crate::workspace::Workspace;
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use kargah_core::dap::Variable;
-use kargah_core::git::{Change, Commit};
+use kargah_core::git::{Change, ChangeKind, Commit};
 use kargah_core::lsp::{Position, Severity};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -18,7 +19,7 @@ fn list_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div>
     div()
         .id(id)
         .h(px(25.))
-        .mx(px(6.))
+        .w_full()
         .px(px(8.))
         .flex()
         .items_center()
@@ -40,7 +41,8 @@ pub struct CommitPanel {
     project: Entity<Project>,
     workspace: WeakEntity<Workspace>,
     pub message: Entity<Editor>,
-    excluded: HashSet<String>,
+    /// Files whose tick differs from the default: on for tracked files, off for new ones.
+    flipped: HashSet<String>,
     selected: Option<String>,
     amend: bool,
     busy: bool,
@@ -55,12 +57,16 @@ impl CommitPanel {
         })
         .detach();
         let message = Editor::simple(Mode::Text, "Commit message", window, cx);
-        Self { project, workspace, message, excluded: HashSet::new(), selected: None, amend: false, busy: false }
+        Self { project, workspace, message, flipped: HashSet::new(), selected: None, amend: false, busy: false }
+    }
+
+    fn takes(&self, change: &Change) -> bool {
+        (change.kind != ChangeKind::Untracked) != self.flipped.contains(&change.path)
     }
 
     fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
         let changes = &self.project.read(cx).git.changes;
-        let paths: Vec<String> = changes.iter().map(|c| c.path.clone()).filter(|p| !self.excluded.contains(p)).collect();
+        let paths: Vec<String> = changes.iter().filter(|c| self.takes(c)).map(|c| c.path.clone()).collect();
         let (message, amend) = (self.message.read(cx).text(cx), self.amend);
         if paths.is_empty() && !amend {
             return;
@@ -117,7 +123,7 @@ impl Render for CommitPanel {
         if !has_repo {
             return div().size_full().flex().flex_col().child(header).child(empty("This folder is not a git repository.", cx));
         }
-        let included = git.changes.iter().filter(|c| !self.excluded.contains(&c.path)).count();
+        let included = git.changes.iter().filter(|c| self.takes(c)).count();
         let all = included == git.changes.len();
         let changes: Vec<Change> = git.changes.clone();
         let top = div()
@@ -129,11 +135,8 @@ impl Render for CommitPanel {
             .text_size(px(12.))
             .text_color(theme.muted)
             .child(checkbox("all", all && !changes.is_empty(), cx).on_click(cx.listener(move |this, _, _, cx| {
-                if all {
-                    this.excluded = this.project.read(cx).git.changes.iter().map(|c| c.path.clone()).collect();
-                } else {
-                    this.excluded.clear();
-                }
+                let changes = this.project.read(cx).git.changes.clone();
+                this.flipped = changes.into_iter().filter(|c| (c.kind == ChangeKind::Untracked) != all).map(|c| c.path).collect();
                 cx.notify();
             })))
             .child(format!("{included} of {} files", changes.len()));
@@ -149,9 +152,9 @@ impl Render for CommitPanel {
                         let path = change.path.clone();
                         let toggle = change.path.clone();
                         list_row(i, this.selected.as_ref() == Some(&change.path), cx)
-                            .child(checkbox(("in", i), !this.excluded.contains(&change.path), cx).on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.excluded.remove(&toggle) {
-                                    this.excluded.insert(toggle.clone());
+                            .child(checkbox(("in", i), this.takes(&change), cx).on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.flipped.remove(&toggle) {
+                                    this.flipped.insert(toggle.clone());
                                 }
                                 cx.stop_propagation();
                                 cx.notify();
@@ -163,7 +166,7 @@ impl Render for CommitPanel {
                                     .max_w(relative(0.7))
                                     .truncate()
                                     .text_color(theme.change(change.kind))
-                                    .when(change.kind == kargah_core::git::ChangeKind::Deleted, |d| d.line_through())
+                                    .when(change.kind == ChangeKind::Deleted, |d| d.line_through())
                                     .child(name.to_string()),
                             )
                             .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(12.)).text_color(theme.faint).child(dir.to_string()))
@@ -176,7 +179,7 @@ impl Render for CommitPanel {
                     })
                     .collect()
             }),
-        )
+        ).px(px(6.))
         .flex_1();
         let amend = self.amend;
         let ready = !self.busy && (included > 0 || amend);
@@ -345,7 +348,7 @@ impl Render for FindPanel {
                     })
                     .collect()
             }),
-        )
+        ).px(px(6.))
         .flex_1();
         div().size_full().flex().flex_col().child(header).child(list)
     }
@@ -416,7 +419,7 @@ impl Render for ProblemsPanel {
                     })
                     .collect()
             }),
-        )
+        ).px(px(6.))
         .flex_1();
         div().size_full().flex().flex_col().child(header).child(list)
     }
@@ -471,7 +474,7 @@ impl Render for StructurePanel {
                     })
                     .collect()
             }),
-        )
+        ).px(px(6.))
         .flex_1();
         div().size_full().flex().flex_col().child(header).child(list)
     }
@@ -565,7 +568,7 @@ impl Render for LogPanel {
                     })
                     .collect()
             }),
-        )
+        ).px(px(6.))
         .flex_1();
         let details = self.selected.and_then(|i| self.commits.get(i)).map(|commit| {
             let hash = commit.hash.clone();
@@ -793,7 +796,7 @@ impl Render for DebugPanel {
         .child(step("into", "step-into", "Step into (F7)", "stepIn", stopped, cx))
         .child(step("out", "step-out", "Step out (Shift+F8)", "stepOut", stopped, cx))
         .child(icon_button("stop", "stop", "Stop", cx).when(!active, |d| d.opacity(0.35)).on_click(cx.listener(|this, _, _, cx| this.project.update(cx, |p, cx| p.stop_debugging(cx)))));
-        let stack = div().id("frames").w(px(270.)).flex_none().h_full().overflow_y_scroll().py(px(4.)).children(frames.iter().enumerate().map(|(i, f)| {
+        let stack = div().id("frames").px(px(6.)).w(px(270.)).flex_none().h_full().overflow_y_scroll().py(px(4.)).children(frames.iter().enumerate().map(|(i, f)| {
             let place = f.path.as_ref().and_then(|p| p.file_name()).map(|n| format!("{}:{}", n.to_string_lossy(), f.line + 1)).unwrap_or_default();
             let name = f.name.rsplit('/').next().unwrap_or(&f.name).to_string();
             list_row(("frame", i), i == frame, cx)
@@ -825,7 +828,7 @@ impl Render for DebugPanel {
             .border_x_1()
             .border_color(theme.border)
             .child(div().h(px(34.)).flex_none().px(px(14.)).flex().items_center().border_b_1().border_color(theme.border).child(self.evaluate.clone()))
-            .child(div().id("values").flex_1().min_h(px(0.)).overflow_y_scroll().py(px(4.)).children(watches).children(rows.into_iter().take(1500).enumerate().map(|(i, (depth, key, v))| {
+            .child(div().id("values").px(px(6.)).flex_1().min_h(px(0.)).overflow_y_scroll().py(px(4.)).children(watches).children(rows.into_iter().take(1500).enumerate().map(|(i, (depth, key, v))| {
                 let expandable = v.reference != 0;
                 let open = self.open.contains(&key);
                 let reference = v.reference;
