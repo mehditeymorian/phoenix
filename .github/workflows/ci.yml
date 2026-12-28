@@ -1,1 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/phoenix-grammars
+            target
+          key: linux-${{ hashFiles('Cargo.lock', 'packs/grammars.txt') }}
+          restore-keys: linux-
+      - run: tools/ci test
+
+  # Mac minutes cost about ten times as much, so only for releases and by hand.
+  mac:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: tools/ci mac
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: phoenix-macos
+          path: out/
+          retention-days: 7
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [test, mac]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: phoenix-macos
+          path: out/
+      - run: tools/ci release "$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
 
