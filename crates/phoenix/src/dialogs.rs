@@ -1204,6 +1204,18 @@ impl Render for SettingsView {
                         cx,
                     ))
                     .child(self.setting(
+                        "Save by itself",
+                        "After a pause in typing, and always when you leave the app. Local History keeps every state for a week.",
+                        self.choice("autosave", &[("0", "On leaving"), ("1", "1 s"), ("5", "5 s"), ("15", "15 s")], &settings.autosave_seconds.to_string(), cx, |s, v| s.autosave_seconds = v.parse().unwrap_or(5)),
+                        cx,
+                    ))
+                    .child(self.setting(
+                        "Look for updates",
+                        "Asks GitHub once a day. Nothing is downloaded until you say so.",
+                        self.choice("updates", &[("on", "On"), ("off", "Off")], if settings.check_updates { "on" } else { "off" }, cx, |s, v| s.check_updates = v == "on"),
+                        cx,
+                    ))
+                    .child(self.setting(
                         "Parameter hints",
                         "",
                         self.choice("hints", &[("on", "On"), ("off", "Off")], if settings.inlay_hints { "on" } else { "off" }, cx, |s, v| s.inlay_hints = v == "on"),

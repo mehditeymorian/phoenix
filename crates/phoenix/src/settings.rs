@@ -14,6 +14,13 @@ pub struct Settings {
     pub font_size: f32,
     pub line_height: f32,
     pub format_on_save: bool,
+    /// Seconds without typing after which changes are saved. 0 waits for you to leave the file or the app.
+    pub autosave_seconds: u64,
+    /// Asks GitHub once a day whether there is a newer Phoenix.
+    pub check_updates: bool,
+    /// Suggestions the user waved away, such as `language .proto` or `program gopls`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quiet: Vec<String>,
     pub inlay_hints: bool,
     /// `on-demand` starts a language server at the first edit or semantic request, `always` when a file
     /// opens, `off` never.
@@ -47,6 +54,9 @@ impl Default for Settings {
             font_size: 13.0,
             line_height: 1.6,
             format_on_save: true,
+            autosave_seconds: 5,
+            check_updates: true,
+            quiet: Vec::new(),
             inlay_hints: true,
             language_servers: "on-demand".into(),
             idle_minutes: 10,

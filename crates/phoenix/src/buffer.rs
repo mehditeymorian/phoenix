@@ -82,6 +82,8 @@ pub struct Buffer {
     /// Lines added or removed since last asked, as (after this line, how many).
     pub moves: Vec<(u32, i64)>,
     analysis: Task<()>,
+    /// The project whose local history follows this file.
+    pub history: Option<PathBuf>,
 }
 
 impl EventEmitter<BufferEvent> for Buffer {}
@@ -122,6 +124,7 @@ impl Buffer {
             crlf,
             moves: Vec::new(),
             analysis: Task::ready(()),
+            history: None,
         };
         // Small files are coloured before their first frame; large ones a moment later.
         if buffer.text.len() < 400_000 {
@@ -354,6 +357,18 @@ impl Buffer {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let before = self.history.is_some().then(|| std::fs::read_to_string(&path).ok()).flatten();
+        if let Some(root) = self.history.clone() {
+            let (path, new) = (path.clone(), text.clone());
+            cx.background_executor()
+                .spawn(async move {
+                    if let Some(old) = before {
+                        phoenix_core::history::record(&root, &path, &old, "");
+                    }
+                    phoenix_core::history::record(&root, &path, &new, "");
+                })
+                .detach();
+        }
         std::fs::write(&path, text)?;
         self.saved_version = self.version;
         self.conflict = false;
@@ -475,9 +490,21 @@ impl Buffer {
             .min_by_key(|d| d.severity)
     }
 
-    pub fn problem_counts(&self) -> (usize, usize) {
+    /// After languages came or went.
+    pub fn follow_packs(&mut self, packs: &Registry, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else { return };
+        self.pack = Some(path.clone()).filter(|_| self.text.len() <= MAX_SYNTAX).and_then(|p| packs.load_for_path(&p));
+        self.manifest = packs.for_path(&path);
+        self.tree = None;
+        self.reparse(None);
+        self.analyse(Duration::ZERO, cx);
+        cx.notify();
+    }
+
+    /// Errors, warnings, and lesser notes such as those of linters.
+    pub fn problem_counts(&self) -> (usize, usize, usize) {
         let count = |severity| self.diagnostics.iter().filter(|d| d.severity == severity).count();
-        (count(Severity::Error), count(Severity::Warning))
+        (count(Severity::Error), count(Severity::Warning), count(Severity::Info) + count(Severity::Hint))
     }
 
     /// Names around a line, outermost first, for breadcrumbs.

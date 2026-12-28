@@ -1,5 +1,6 @@
 //! The window: editors in the middle, tool windows around them, popups above.
 //! `navigate` holds the commands, `view` draws.
+mod care;
 mod data;
 mod debug;
 mod git;
@@ -164,6 +165,7 @@ pub struct Workspace {
     return_focus: Option<FocusHandle>,
     toast: Option<(String, bool)>,
     toast_timer: Task<()>,
+    autosave: Task<()>,
     history: Vec<(PathBuf, Position)>,
     history_at: usize,
     pub recent: Vec<PathBuf>,
@@ -212,6 +214,15 @@ impl Workspace {
         let weak = cx.entity().downgrade();
         cx.subscribe_in(&project, window, Self::on_project_event).detach();
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
+        // When the focused field goes away with its panel, shortcuts would have nowhere to go.
+        cx.on_focus_lost(window, |this, window, cx| {
+            let focus = match &this.overlay {
+                Some(_) => return,
+                None => this.active_tab().map(|t| t.focus(cx)).unwrap_or(this.focus.clone()),
+            };
+            window.focus(&focus, cx);
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             // Leaving the app saves, as the IDE this is modelled on does.
             if window.is_window_active() {
@@ -273,6 +284,7 @@ impl Workspace {
             return_focus: None,
             toast: None,
             toast_timer: Task::ready(()),
+            autosave: Task::ready(()),
             history: Vec::new(),
             history_at: 0,
             recent: Vec::new(),
@@ -488,6 +500,7 @@ impl Workspace {
         let path = editor.read(cx).buffer.read(cx).path.clone();
         match event {
             EditorEvent::Changed => {
+                self.save_soon(cx);
                 for tab in self.panes.iter_mut().flat_map(|p| &mut p.tabs) {
                     if let Tab::Editor { editor: e, preview, .. } = tab
                         && e == editor

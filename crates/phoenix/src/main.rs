@@ -24,6 +24,7 @@ mod terminal;
 mod theme;
 mod tree;
 mod ui;
+mod updates;
 mod workspace;
 
 use gpui::*;
@@ -99,6 +100,7 @@ fn main() {
             }
         })
         .detach();
+        updates::watch(cx);
         let targets: Vec<Target> = args.iter().map(|a| target(a)).collect();
         if targets.is_empty() {
             // Reopen the last project, as the user left it.

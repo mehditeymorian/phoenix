@@ -1253,7 +1253,7 @@ impl Editor {
         self.refresh_hints(cx);
     }
 
-    fn jump_problem(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub fn jump_problem(&mut self, forward: bool, cx: &mut Context<Self>) {
         let here = self.position(cx);
         let buffer = self.buffer.read(cx);
         let mut spots: Vec<Position> = buffer.diagnostics.iter().map(|d| d.start).collect();

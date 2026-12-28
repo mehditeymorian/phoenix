@@ -382,6 +382,10 @@ impl Project {
     /// After packs were installed or removed.
     pub fn packs_changed(&mut self, cx: &mut Context<Self>) {
         self.servers.retry();
+        let open: Vec<_> = self.buffers.values().filter_map(|b| b.upgrade()).collect();
+        for buffer in open {
+            buffer.update(cx, |b, cx| b.follow_packs(&self.packs, cx));
+        }
         self.catch_up("at once", cx);
         cx.emit(ProjectEvent::Files);
         cx.notify();
@@ -432,6 +436,8 @@ impl Project {
         if let Some(items) = self.diagnostics.get(&path).cloned() {
             buffer.update(cx, |b, cx| b.set_diagnostics(items, cx));
         }
+        let root = self.root.clone().filter(|r| path.starts_with(r));
+        buffer.update(cx, |b, _| b.history = root);
         cx.subscribe(&buffer, Self::on_buffer_event).detach();
         let closed = path.clone();
         cx.observe_release(&buffer, move |this, _, _| {
@@ -528,7 +534,12 @@ impl Project {
 
     /// Saves, tidying first when the settings ask for it.
     pub fn save(&mut self, buffer: Entity<Buffer>, cx: &mut Context<Self>) -> Task<()> {
-        let format = Settings::of(cx).format_on_save && self.server_running(&buffer, cx);
+        self.save_with(buffer, true, cx)
+    }
+
+    /// `tidy` is false while the user may still be typing: code must not move under the caret.
+    pub fn save_with(&mut self, buffer: Entity<Buffer>, tidy: bool, cx: &mut Context<Self>) -> Task<()> {
+        let format = tidy && Settings::of(cx).format_on_save && self.server_running(&buffer, cx);
         let session = if format { self.session(&buffer, false, cx) } else { None };
         cx.spawn(async move |this, cx| {
             if let Some((server, language, document)) = session

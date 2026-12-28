@@ -221,6 +221,53 @@ impl Agent {
         Ok(())
     }
 
+    /// One question to an agent of its own, and its whole answer. It may not run commands or touch files: every such
+    /// request is refused, so the answer is text and nothing else.
+    pub fn ask_once(spec: AgentSpec, root: &Path, text: &str, limit: std::time::Duration) -> Result<String> {
+        let (sender, events) = std::sync::mpsc::channel();
+        let agent = Self::start(spec, root, None, {
+            let sender = sender.clone();
+            move |event| {
+                let _ = sender.send(event);
+            }
+        })?;
+        let ends = std::time::Instant::now() + limit;
+        let answer = (|| {
+            let mut answer = String::new();
+            loop {
+                let left = ends.checked_duration_since(std::time::Instant::now()).context("the agent took too long")?;
+                match events.recv_timeout(left).map_err(|_| anyhow::anyhow!("the agent took too long"))? {
+                    Event::Ready => {
+                        let sender = sender.clone();
+                        agent.prompt(text, &[], move |event| {
+                            let _ = sender.send(event);
+                        })?;
+                    }
+                    Event::Text(more) => answer.push_str(&more),
+                    Event::Permission { request, choices, .. } => {
+                        let no = choices.iter().find(|c| c.kind.starts_with("reject")).map(|c| c.id.clone());
+                        agent.decide(request, no.as_deref());
+                    }
+                    Event::Read { request, .. } => agent.answer_read(request, Err(anyhow::anyhow!("answer from the text given"))),
+                    Event::Write { request, .. } => agent.answer_write(request, Err(anyhow::anyhow!("answer with text only"))),
+                    Event::Finished(_) => {
+                        // Text that arrived just before the end may still be on its way.
+                        while let Ok(Event::Text(more)) = events.recv_timeout(std::time::Duration::from_millis(80)) {
+                            answer.push_str(&more);
+                        }
+                        anyhow::ensure!(!answer.trim().is_empty(), "the agent gave no answer");
+                        return Ok(answer.trim().to_string());
+                    }
+                    Event::Failed(error) => anyhow::bail!("{error}"),
+                    Event::Closed => anyhow::bail!("the agent stopped"),
+                    _ => {}
+                }
+            }
+        })();
+        agent.stop();
+        answer
+    }
+
     pub fn cancel(&self) {
         if let Some(session) = self.session.lock().clone() {
             self.peer.notify("session/cancel", json!({"sessionId": session}));

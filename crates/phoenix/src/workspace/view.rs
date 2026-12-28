@@ -546,12 +546,18 @@ impl Workspace {
                     }))
             }).collect::<Vec<_>>())
         });
+        let (need, state) = match tab {
+            Tab::Editor { editor, .. } => (self.suggestion(&path, cx), self.file_state(index, editor, cx)),
+            _ => (None, None),
+        };
+        let state = state.filter(|_| pane.find.is_none());
         island
             .child(div().relative().flex_none().child(self.tab_bar(index, cx)).children(shapes))
             .children(banner)
             .children(clash)
+            .children(need)
             .children(pane.find.clone())
-            .child(div().flex_1().min_h(px(0.)).relative().child(body).when(cx.has_active_drag(), |d| d.children(self.drop_zones(index, cx))))
+            .child(div().flex_1().min_h(px(0.)).relative().child(body).children(state).when(cx.has_active_drag(), |d| d.children(self.drop_zones(index, cx))))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                 if this.pane != index {
                     this.pane = index;
@@ -718,7 +724,7 @@ impl Workspace {
         let project = self.project.read(cx);
         let mut crumbs: Vec<String> = Vec::new();
         let mut right: Vec<String> = Vec::new();
-        let mut counts = (0, 0);
+        let mut counts = (0, 0, 0);
         if let Some(editor) = self.active_editor() {
             let editor = editor.read(cx);
             let buffer = editor.buffer.read(cx);
@@ -782,7 +788,8 @@ impl Workspace {
             .children(missing.map(|name| {
                 div().id("missing").flex_none().cursor_pointer().text_color(theme.warning).child(format!("{name} is not installed")).on_click(cx.listener(|this, _, window, cx| this.install_server(window, cx)))
             }))
-            .when(counts.0 + counts.1 > 0, |d| {
+            .children(self.update_note(cx))
+            .when(counts.0 + counts.1 + counts.2 > 0, |d| {
                 d.child(
                     div()
                         .id("counts")
@@ -793,6 +800,7 @@ impl Workspace {
                         .cursor_pointer()
                         .when(counts.0 > 0, |d| d.child(small_icon("problems", theme.error).size(px(12.))).child(counts.0.to_string()))
                         .when(counts.1 > 0, |d| d.child(small_icon("warning", theme.warning).size(px(12.))).child(counts.1.to_string()))
+                        .when(counts.2 > 0, |d| d.child(small_icon("bulb", theme.accent).size(px(12.))).child(counts.2.to_string()))
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_tool(Tool::Problems, window, cx))),
                 )
             })
@@ -1112,6 +1120,7 @@ impl Workspace {
             };
             Themes => |t, w, cx| t.open_settings(Page::Themes, w, cx);
             LanguagePacks => |t, w, cx| t.open_settings(Page::Languages, w, cx);
+            CheckUpdates => |t, w, cx| t.check_updates(w, cx);
             IndexActivity => |t, w, cx| { let s = w.viewport_size(); t.index_menu(point(s.width - px(460.), s.height - px(30.)), w, cx) };
             PauseIndexing => |t, _w, cx| t.project.update(cx, |p, cx| p.pause_indexing(cx));
             Engines => |t, w, cx| { let s = w.viewport_size(); t.engine_menu(point(s.width - px(300.), s.height - px(30.)), w, cx) };
