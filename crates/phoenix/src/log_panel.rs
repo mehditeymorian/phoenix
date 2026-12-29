@@ -30,7 +30,11 @@ pub struct LogPanel {
     commits: Vec<Commit>,
     graph: Rc<Vec<GraphRow>>,
     path: Option<String>,
+    /// A list that was found elsewhere, such as the commits of some lines.
+    listed: Option<String>,
     all: bool,
+    /// Was opened, so it follows the repository. At the start that may be known a moment later.
+    wanted: bool,
     filter: Entity<Editor>,
     compared: Option<Compared>,
     selected: Option<usize>,
@@ -42,12 +46,12 @@ pub struct LogPanel {
 impl LogPanel {
     pub fn new(project: Entity<Project>, workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.subscribe(&project, |this: &mut Self, _, event, cx| {
-            if matches!(event, ProjectEvent::Git) && !this.commits.is_empty() && this.compared.is_none() {
+            if matches!(event, ProjectEvent::Git) && this.wanted && this.compared.is_none() && this.listed.is_none() {
                 this.reload(Duration::ZERO, cx);
             }
         })
         .detach();
-        let filter = Editor::field("Message, author or hash", window, cx);
+        let filter = Editor::field("Message, author, hash, or code:", window, cx);
         cx.subscribe(&filter, |this: &mut Self, _, event, cx| {
             if matches!(event, EditorEvent::Changed) {
                 this.selected = None;
@@ -55,15 +59,30 @@ impl LogPanel {
             }
         })
         .detach();
-        Self { project, workspace, commits: Vec::new(), graph: Rc::default(), path: None, all: true, filter, compared: None, selected: None, changes: Vec::new(), loading: Task::ready(()) }
+        Self { project, workspace, commits: Vec::new(), graph: Rc::default(), path: None, listed: None, wanted: false, all: true, filter, compared: None, selected: None, changes: Vec::new(), loading: Task::ready(()) }
     }
 
     pub fn show(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        self.wanted = true;
         self.path = path;
+        self.listed = None;
         self.compared = None;
         self.selected = None;
         self.changes.clear();
         self.reload(Duration::ZERO, cx);
+    }
+
+    pub fn show_list(&mut self, title: String, commits: Vec<Commit>, cx: &mut Context<Self>) {
+        (self.path, self.compared, self.listed) = (None, None, Some(title));
+        self.graph = Rc::default();
+        self.commits = commits;
+        self.changes.clear();
+        self.selected = None;
+        self.loading = Task::ready(());
+        if !self.commits.is_empty() {
+            self.select(0, cx);
+        }
+        cx.notify();
     }
 
     fn reload(&mut self, wait: Duration, cx: &mut Context<Self>) {
@@ -93,6 +112,7 @@ impl LogPanel {
         let Some(repo) = self.project.read(cx).repo.clone() else { return };
         self.compared = Some(Compared { from: from.clone(), to: to.clone(), left: 0 });
         self.path = None;
+        self.listed = None;
         self.selected = None;
         self.commits.clear();
         self.graph = Rc::default();
@@ -228,15 +248,16 @@ impl Render for LogPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
         let short = |r: &str| if r.len() == 40 { r[..8].to_string() } else { r.to_string() };
-        let title = match (&self.compared, &self.path) {
+        let title = match (&self.compared, self.listed.as_ref().or(self.path.as_ref())) {
+            (None, Some(_)) if self.listed.is_some() => self.listed.clone().unwrap_or_default(),
             (Some(c), _) => format!("{} compared with {}", c.to.as_deref().map_or("Files on disk".into(), short), short(&c.from)),
             (_, Some(path)) => format!("History of {path}"),
             _ => "Git Log".to_string(),
         };
-        let narrowed = self.compared.is_some() || self.path.is_some();
+        let narrowed = self.compared.is_some() || self.path.is_some() || self.listed.is_some();
         let header = panel_header(title, cx)
             .when(!narrowed, |d| {
-                d.child(div().w(px(230.)).h(px(26.)).px(px(8.)).flex().items_center().gap(px(6.)).rounded(px(6.)).border_1().border_color(theme.border).child(small_icon("search", theme.faint)).child(div().flex_1().min_w(px(0.)).child(self.filter.clone())))
+                d.child(div().id("log-search").tooltip(|_, cx| tooltip("Also code:text for commits that added or removed it, author:name, branch:name, file:name, since:2w and until:3d".into(), cx)).w(px(250.)).h(px(26.)).px(px(8.)).flex().items_center().gap(px(6.)).rounded(px(6.)).border_1().border_color(theme.border).child(small_icon("search", theme.faint)).child(div().flex_1().min_w(px(0.)).child(self.filter.clone())))
                     .child(
                         div()
                             .id("all-branches")
@@ -267,12 +288,17 @@ impl Render for LogPanel {
             let files = self.changes.iter().take(3000).enumerate().map(|(i, change)| {
                 let (dir, name) = split_path(&change.path);
                 let (from, to, path) = (from.clone(), to.clone(), change.path.clone());
+                let menu = (commit.as_ref().map(|c| c.hash.clone()), change.path.clone());
                 list_row(("file", i), false, cx)
                     .child(file_badge(self.project.read(cx).packs.for_path(change.path.as_ref()).as_deref(), cx))
                     .child(div().flex_none().max_w(relative(0.7)).truncate().text_color(theme.change(change.kind)).child(name.to_string()))
                     .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(12.)).text_color(theme.faint).child(dir.to_string()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let _ = this.workspace.update(cx, |w, cx| w.diff_revisions(&from, to.as_deref(), &path, window, cx));
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        let (Some(hash), path) = menu.clone() else { return };
+                        let _ = this.workspace.update(cx, |w, cx| w.commit_file_menu(hash, path, event.position, window, cx));
                     }))
             });
             let files: Vec<_> = files.collect();

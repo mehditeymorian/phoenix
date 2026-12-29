@@ -45,6 +45,27 @@ After that, 5 files of 27,598 were left, and 4 of them are broken on purpose or 
 
 Code repeats itself. The grey text is the longest beginning of the current line that was written before, here or in the sixty nearest files of the same kind, followed for as long as three fifths of its past continuations agree. That is a search over at most two megabytes, so it takes no model and no index of its own, and it stays silent when the evidence is thin.
 
+## Conflicts with one answer
+
+Git compares lines, so it reports a conflict whenever two people touched the same place. `resolve.rs` looks at what the lines are. Each rule knows one case and gives its reason: imports, whole declarations with different names, entries of a data file, lines that were only moved sideways, lists where order means nothing. An answer is *sure* when neither the order nor the choice is a guess, and only sure answers are used without being looked at. The rest are suggestions.
+
+Before anything is offered, the whole file is parsed with it. What breaks the file or declares a name twice is dropped. The second check also runs when a file is finished, because git sees no conflict when both sides add the same function in different places.
+
+`cargo run --release -p phoenix-core --example replay -- REPOSITORY` merges every merge commit of a repository again and compares the answers with what was committed. In December 2026, over seven projects (caddy, consul-template, flask, Home Assistant's frontend, k6, logstash, prometheus) with 2,763 conflicts:
+
+| | Answered | As committed | Same lines, other place | Different |
+|---|---|---|---|---|
+| Sure, without go.sum | 274 | 217 | 22 | 35 |
+| Likely | 724 | 526 | 48 | 150 |
+
+The different ones among the sure were read one by one. Nearly all were tidied by hand in the same commit, such as an import that had become unused. Two were real mistakes, one name imported from two places and a lost indentation, and are fixed. go.sum differs often because `go mod tidy` removes lines afterwards.
+
+An agent is asked only on request, about the conflicts that are left, with the commits of both sides. Its answers appear as suggestions.
+
+## Undo for Git
+
+Before a command that moves a branch or throws work away, `undo.rs` notes every local branch, and keeps uncommitted work, untracked files or a stash as objects in the repository. Undo moves the branches back only if they are still where the command left them. It never touches the server.
+
 ## Several projects in a window
 
 A window holds rooms, and each is a complete workspace. Only the one in front is drawn. The others keep their index, terminals and agents, but may not take the keyboard or open anything: they raise a dot. A project restored from last time is only a name until it is clicked.

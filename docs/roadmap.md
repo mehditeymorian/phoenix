@@ -14,9 +14,11 @@ What Phoenix cares about, and what is next.
 | Saving | By itself, with a week of versions that survive updates, and never reformatting while you type | 0.5 |
 | Working with agents | Review compares with the last time you looked. Projects and worktrees are tabs of one window | 0.7 |
 | Keyboard | Numbers on every tool while a key is held | 0.8 |
+| Git | Conflicts with one answer settle themselves and say why. Every command can be undone. What would conflict is known before merging | 0.10 |
 
 ## Later
 
+- Splitting one large change into several commits with the agent's help, stacked branches, finding the commit that broke something (bisect), signing, submodules and LFS.
 - Soft wrap, structural search, call hierarchy, file watchers, run configurations you edit by hand.
 - Notarisation, which needs a paid Apple Developer account.
 - Coverage for Python and JavaScript, and a debugger for Node.

@@ -8,13 +8,15 @@ use crate::editor::{Editor, Mode};
 use crate::project::Project;
 use crate::settings::Settings;
 use crate::theme::Theme;
-use crate::ui::{button, icon, icon_button, tooltip};
+use crate::ui::{button, icon, icon_button, small_icon, tooltip};
 use crate::workspace::Workspace;
 use crate::assets::CODE_FONT;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use phoenix_core::git::{Commit, Repo};
 use phoenix_core::merge::{self, Side};
+use phoenix_core::pack::Registry;
+use phoenix_core::resolve::{self, Answer};
 use phoenix_core::pack::Style;
 use phoenix_core::syntax;
 use serde::{Deserialize, Serialize};
@@ -22,7 +24,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
 
-actions!(merge, [NextConflict, PreviousConflict, TakeOurs, TakeTheirs, FinishFile]);
+actions!(merge, [NextConflict, PreviousConflict, TakeOurs, TakeTheirs, UseAnswer, FinishFile]);
 
 const GUTTER: f32 = 50.;
 
@@ -35,7 +37,9 @@ struct Part {
     at: Range<usize>,
     /// The user said the middle is right although it still reads as before.
     kept: bool,
-    simple: Option<String>,
+    /// What a rule, or the user's agent, says should stand here.
+    answer: Option<Answer>,
+    from_agent: bool,
 }
 
 struct Text {
@@ -75,6 +79,8 @@ pub struct MergeView {
     fingerprint: u64,
     draft: Task<()>,
     busy: bool,
+    /// Names the result declares twice, which the user was told about.
+    doubled: Vec<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -106,7 +112,7 @@ fn follow(at: Range<usize>, (start, removed, inserted): (usize, usize, usize)) -
 
 impl MergeView {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(path: String, repo: Repo, texts: [String; 3], names: [String; 2], history: [Vec<Commit>; 2], project: &Entity<Project>, workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: String, repo: Repo, texts: [String; 3], answers: Vec<Option<Answer>>, names: [String; 2], history: [Vec<Commit>; 2], project: &Entity<Project>, workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let full: PathBuf = repo.root.join(&path);
         let packs = project.read(cx).packs.clone();
         let fingerprint = hash(&texts);
@@ -119,6 +125,7 @@ impl MergeView {
         };
         let mut sides = [side(ours), side(theirs)];
         let base_lines = merge::lines(base);
+        let mut answers = answers.into_iter();
         let (mut result, mut parts, mut at) = (String::new(), Vec::new(), 0usize);
         for chunk in merge::chunks(base, ours, theirs) {
             result.extend(base_lines[at..chunk.base.start as usize].iter().copied());
@@ -141,8 +148,8 @@ impl MergeView {
             };
             let start = result.len();
             result.push_str(shown);
-            let simple = (chunk.side == Side::Conflict).then(|| merge::simple(&old, &texts[0], &texts[1])).flatten();
-            parts.push(Part { side: chunk.side, base: old, lines, at: start..result.len(), kept: false, simple });
+            let answer = if chunk.side == Side::Conflict { answers.next().flatten() } else { None };
+            parts.push(Part { side: chunk.side, base: old, lines, at: start..result.len(), kept: false, answer, from_agent: false });
         }
         result.extend(base_lines[at..].iter().copied());
         let saved = std::fs::read_to_string(repo.merge_draft(&path)).ok().and_then(|t| serde_json::from_str::<Draft>(&t).ok());
@@ -155,7 +162,7 @@ impl MergeView {
         let buffer = cx.new(|cx| Buffer::new(Some(full), result, Some(&packs), cx));
         let editor = cx.new(|cx| Editor::new(buffer.clone(), None, Mode::Code, window, cx));
         let subscriptions = vec![cx.subscribe(&buffer, Self::on_edit), cx.observe(&editor, |_, _, cx| cx.notify())];
-        let mut view = Self { path, repo, workspace, names, history, sides, parts, editor, focus: cx.focus_handle(), current: 0, fingerprint, draft: Task::ready(()), busy: false, _subscriptions: subscriptions };
+        let mut view = Self { path, repo, workspace, names, history, sides, parts, editor, focus: cx.focus_handle(), current: 0, fingerprint, draft: Task::ready(()), busy: false, doubled: Vec::new(), _subscriptions: subscriptions };
         view.current = view.parts.iter().position(|p| p.side == Side::Conflict).unwrap_or(0);
         view.go_to(view.current, cx);
         view
@@ -251,15 +258,65 @@ impl MergeView {
         self.parts[index].kept = false;
     }
 
-    fn resolve_simple(&mut self, only: Option<usize>, cx: &mut Context<Self>) {
+    /// Uses the answer of one conflict, or of all that have one.
+    fn use_answers(&mut self, only: Option<usize>, cx: &mut Context<Self>) {
         let mut edits = Vec::new();
         for (i, part) in self.parts.iter().enumerate() {
-            if only.is_none_or(|o| o == i) && self.is_open(part, cx) && let Some(text) = &part.simple {
-                edits.push((part.at.clone(), text.clone()));
+            if only.is_none_or(|o| o == i) && self.is_open(part, cx) && let Some(answer) = &part.answer {
+                edits.push((part.at.clone(), answer.text.clone()));
             }
         }
+        let same: Vec<usize> = edits.iter().filter_map(|(at, text)| self.parts.iter().position(|p| p.at == *at && p.base == *text)).collect();
         let buffer = self.editor.read(cx).buffer.clone();
         buffer.update(cx, |b, cx| b.edit(edits, &[], false, cx));
+        // An answer that leaves the lines as they were is a decision too.
+        same.into_iter().for_each(|i| self.parts[i].kept = true);
+        self.save_draft(cx);
+        cx.notify();
+    }
+
+    /// Uses the suggestion of the current conflict and goes to the next open one.
+    fn use_and_go(&mut self, cx: &mut Context<Self>) {
+        self.use_answers(Some(self.current), cx);
+        // The places of the conflicts follow the edit once this is over.
+        let view = cx.entity();
+        cx.defer(move |cx| view.update(cx, |this, cx| if this.left(cx) > 0 { this.step(true, cx) }));
+    }
+
+    /// The open conflicts, and how they read in a question to an agent.
+    pub fn questions(&self, cx: &App) -> (Vec<usize>, String) {
+        let text = self.editor.read(cx).buffer.read(cx).text().to_string();
+        let asked: Vec<usize> = (0..self.parts.len()).filter(|i| self.is_open(&self.parts[*i], cx)).take(20).collect();
+        let subjects = |side: usize| self.history[side].iter().map(|c| format!("- {}\n", c.subject)).collect::<String>();
+        let mut out = format!("File: {}\nYours is {}, with these commits:\n{}Theirs is {}, with these commits:\n{}", self.path, self.names[0], subjects(0), self.names[1], subjects(1));
+        for (n, i) in asked.iter().enumerate() {
+            let part = &self.parts[*i];
+            let near = |t: &str, last: bool| { let l: Vec<&str> = t.split_inclusive('\n').collect(); if last { l[l.len().saturating_sub(25)..].concat() } else { l[..l.len().min(25)].concat() } };
+            let (before, after) = (near(&text[..part.at.start.min(text.len())], true), near(&text[part.at.end.min(text.len())..], false));
+            out += &format!(
+                "\nCONFLICT {}\nBefore it:\n```\n{before}```\nWhat both started from:\n```\n{}```\nYours:\n```\n{}```\nTheirs:\n```\n{}```\nAfter it:\n```\n{after}```\n",
+                n + 1, part.base, self.sides[0].slice(&part.lines[0]), self.sides[1].slice(&part.lines[1])
+            );
+        }
+        (asked, out)
+    }
+
+    /// Takes an answer of the agent as a suggestion, and says so when it would break the file.
+    pub fn suggest(&mut self, index: usize, mut answer: Answer, packs: &Registry, cx: &mut Context<Self>) {
+        let Some(part) = self.parts.get(index).filter(|p| self.is_open(p, cx)) else { return };
+        let mut text = self.editor.read(cx).buffer.read(cx).text().to_string();
+        let whole = |t: &str| resolve::sound(packs, self.path.as_ref(), t);
+        if whole(&text) {
+            text.replace_range(part.at.clone(), &answer.text);
+            if !whole(&text) {
+                answer.why += " Careful: with this the file has a syntax error.";
+            }
+        }
+        (self.parts[index].answer, self.parts[index].from_agent) = (Some(answer), true);
+        if !self.parts.get(self.current).is_some_and(|p| self.is_open(p, cx) && p.answer.is_some()) {
+            self.go_to(index, cx);
+        }
+        cx.notify();
     }
 
     /// Writes the result, marks the file resolved, and moves on to the next one.
@@ -267,8 +324,17 @@ impl MergeView {
         if self.busy || self.left(cx) > 0 {
             return self.step(true, cx);
         }
-        self.busy = true;
         let (repo, path, text) = (self.repo.clone(), self.path.clone(), self.editor.read(cx).text(cx));
+        // What git cannot see: both sides added the same thing in different places.
+        let packs = self.workspace.upgrade().map(|w| w.read(cx).project.read(cx).packs.clone());
+        let doubled = packs.map(|p| resolve::twice(&p, path.as_ref(), &self.sides[0].text, &self.sides[1].text, &text)).unwrap_or_default();
+        if !doubled.is_empty() && doubled != self.doubled {
+            let note = format!("{} declared twice now, because both sides added it. Finish again if that is right.", if doubled.len() == 1 { format!("{} is", doubled[0]) } else { format!("{} are", doubled.join(", ")) });
+            self.doubled = doubled;
+            let _ = self.workspace.update(cx, |w, cx| w.show_toast(note, true, cx));
+            return cx.notify();
+        }
+        self.busy = true;
         self.draft = Task::ready(());
         let work = cx.background_executor().spawn(async move {
             repo.resolve_with(&path, &text)?;
@@ -418,8 +484,11 @@ impl MergeView {
             if undo {
                 row.push(small("reset", "rollback", "Undo this decision", theme.muted).on_click(cx.listener(move |this, _, _, cx| this.reset(i, cx))));
             }
-            if open && side == 0 && part.simple.is_some() {
-                row.push(small("simple", "wand", "Both changes fit together. Combine them.", theme.accent).on_click(cx.listener(move |this, _, _, cx| this.resolve_simple(Some(i), cx))));
+            if open && side == 0 && part.answer.is_some() {
+                row.push(small("answer", if part.from_agent { "agent" } else { "wand" }, "Use the suggestion for this conflict", theme.accent).on_click(cx.listener(move |this, _, _, cx| {
+                    this.current = i;
+                    this.use_answers(Some(i), cx)
+                })));
             }
             // Beside the text it takes, but never scrolled away while part of the change is in view.
             let top = s.0.max(0.).min((s.1 - 20.).max(s.0)) + (line - 20.) / 2.;
@@ -474,7 +543,8 @@ impl Render for MergeView {
 
         let left = self.left(cx);
         let total = self.parts.iter().filter(|p| p.side == Side::Conflict).count();
-        let simple = self.parts.iter().filter(|p| p.simple.is_some() && self.is_open(p, cx)).count();
+        let answered = self.parts.iter().filter(|p| p.answer.is_some() && self.is_open(p, cx)).count();
+        let agent = self.workspace.upgrade().is_some_and(|w| w.read(cx).has_agent(cx));
         let status = match (left, total) {
             (0, 0) => "No conflicts, every change is in".to_string(),
             (0, _) => "Every conflict is decided".to_string(),
@@ -503,10 +573,43 @@ impl Render for MergeView {
                     this.step(true, cx);
                 })))
             })
-            .when(simple > 0, |d| {
-                d.child(button("simple", format!("Combine {simple} simple"), false, cx).tooltip(|_, cx| tooltip("Conflicts where the two sides changed different words of the same lines".into(), cx)).on_click(cx.listener(|this, _, _, cx| this.resolve_simple(None, cx))))
+            .when(left > answered && agent, |d| {
+                d.child(button("ask", "Ask agent", false, cx).tooltip(|_, cx| tooltip("Asks your agent what should stand at the open conflicts. It only suggests.".into(), cx)).on_click(cx.listener(|this, _, _, cx| {
+                    let (workspace, view) = (this.workspace.clone(), cx.entity());
+                    cx.defer(move |cx| { let _ = workspace.update(cx, |w, cx| w.ask_about_conflicts(view, cx)); });
+                })))
+            })
+            .when(answered > 1, |d| {
+                d.child(button("answers", format!("Use {answered} suggestions"), false, cx).on_click(cx.listener(|this, _, _, cx| this.use_answers(None, cx))))
             })
             .child(button("finish", if left > 0 { "Next conflict" } else { "Finish file" }, true, cx).on_click(cx.listener(|this, _, window, cx| this.finish(window, cx))));
+        let hint = self.parts.get(self.current).filter(|p| self.is_open(p, cx)).and_then(|p| Some((p.answer.clone()?, p.from_agent))).map(|(answer, from_agent)| {
+            let lines: Vec<&str> = answer.text.lines().collect();
+            let more = lines.len().saturating_sub(7);
+            let code = lines.iter().take(7).map(|l| div().min_h(px(17.)).whitespace_nowrap().child(l.replace('\t', "    "))).collect::<Vec<_>>();
+            div()
+                .flex_none()
+                .px(px(14.))
+                .py(px(9.))
+                .flex()
+                .items_start()
+                .gap(px(10.))
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.accent.opacity(0.06))
+                .text_size(px(13.))
+                .child(div().pt(px(2.)).child(small_icon(if from_agent { "agent" } else { "wand" }, theme.accent)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(answer.why.clone())
+                        .child(div().mt(px(6.)).overflow_hidden().font_family(CODE_FONT).text_size(px(12.)).line_height(px(17.)).text_color(theme.muted).children(code).when(more > 0, |d| d.child(div().text_color(theme.faint).child(format!("{more} more lines")))).when(lines.is_empty(), |d| d.child("Nothing stays here"))),
+                )
+                .child(button("use", "Use it", false, cx).on_click(cx.listener(|this, _, _, cx| {
+                    this.use_and_go(cx);
+                })))
+        });
         let heading = |side: usize| {
             let (name, commits) = (self.names[side].clone(), self.history[side].clone());
             let lead = if side == 0 { "Yours" } else { "Theirs" };
@@ -572,8 +675,12 @@ impl Render for MergeView {
             .on_action(cx.listener(|this, _: &PreviousConflict, _, cx| this.step(false, cx)))
             .on_action(cx.listener(|this, _: &TakeOurs, _, cx| this.take(this.current, 0, cx)))
             .on_action(cx.listener(|this, _: &TakeTheirs, _, cx| this.take(this.current, 1, cx)))
+            .on_action(cx.listener(|this, _: &UseAnswer, _, cx| {
+                this.use_and_go(cx);
+            }))
             .on_action(cx.listener(|this, _: &FinishFile, window, cx| this.finish(window, cx)))
             .child(bar)
+            .children(hint)
             .child(headings)
             .child(body)
     }

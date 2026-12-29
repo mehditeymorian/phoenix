@@ -7,6 +7,7 @@ use gpui::*;
 use phoenix_core::check;
 use phoenix_core::dap::{self, Breakpoint, Breakpoints, Frame};
 use phoenix_core::git::{Repo, Status as GitStatus};
+use phoenix_core::undo::Risk;
 use phoenix_core::vcs::Outcome;
 use phoenix_core::index::{self, Ignored, Index};
 use phoenix_core::lsp::{self, Diagnostic, Document, Location, Position, Server, Servers, Severity, WorkspaceEdit};
@@ -49,6 +50,8 @@ pub enum ProjectEvent {
     /// Something was asked for that needs a program which is not installed.
     Needs(phoenix_core::pack::Tool),
     Notice(String),
+    /// Git did something that can be undone.
+    Did(String),
     /// The debugger stopped here.
     Paused(PathBuf, u32),
     Saved(PathBuf),
@@ -939,18 +942,27 @@ impl Project {
         })
     }
 
-    /// A git command that may stop at conflicts, which is not a failure.
-    pub fn git_operation(&mut self, done: String, work: impl FnOnce(&Repo) -> anyhow::Result<Outcome> + Send + 'static, cx: &mut Context<Self>) -> Task<Option<Outcome>> {
+    /// A git command that may stop at conflicts, which is not a failure. It is written down, so it can be undone.
+    pub fn git_operation(&mut self, done: String, risk: Risk, work: impl FnOnce(&Repo) -> anyhow::Result<Outcome> + Send + 'static, cx: &mut Context<Self>) -> Task<Option<Outcome>> {
         let Some(repo) = self.repo.clone() else { return Task::ready(None) };
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { work(&repo).and_then(|o| Ok((o, repo.status()?))) }).await;
+            let label = done.clone();
+            let work = async move {
+                let last = |r: &Repo| r.undoable().0;
+                let before = last(&repo);
+                let outcome = repo.recorded(&label, risk, work)?;
+                let step = last(&repo);
+                // What went on from an earlier stop is named after how it began.
+                anyhow::Ok((outcome, repo.status()?, step.filter(|s| before.as_ref() != Some(s)).map(|s| s.label)))
+            };
+            let result = cx.background_executor().spawn(work).await;
             this.update(cx, |this, cx| {
                 let outcome = match result {
-                    Ok((outcome, status)) => {
+                    Ok((outcome, status, undoable)) => {
                         this.git = status;
                         cx.emit(ProjectEvent::Git);
                         match outcome {
-                            Outcome::Done => cx.emit(ProjectEvent::Notice(done)),
+                            Outcome::Done => cx.emit(undoable.map_or(ProjectEvent::Notice(done), ProjectEvent::Did)),
                             Outcome::Conflicts => cx.emit(ProjectEvent::Conflicts),
                         }
                         Some(outcome)

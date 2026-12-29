@@ -48,7 +48,7 @@ actions!(
         PreviousEditorTab, GoBack, GoForward, GoToLine, FindInFile, ReplaceInFile, FindNext, FindPrevious, CommitChanges, Push, Pull, Branches,
         ShowDiff, Annotate, FileHistory, ProjectTool, CommitTool, StructureTool, FindTool, RunTool, DebugTool, ProblemsTool, GitTool, TerminalTool,
         AgentTool, ToggleBreakpoint, Resume, StepOver, StepInto, StepOut, SplitRight, ToggleTheme, AskAgent, HideTools, MinimizeWindow, CloseToolWindow, LanguagePacks, Engines,
-        BiggerText, SmallerText, NewTerminal, SelectInProject, Fetch, MergeBranch, RebaseBranch, Stash, Unstash, ResolveConflicts, CompareWithBranch,
+        BiggerText, SmallerText, NewTerminal, SelectInProject, Fetch, MergeBranch, RebaseBranch, Stash, StashChosen, Unstash, ResolveConflicts, ResolveKnown, UndoGit, RedoGit, EditHistory, LineHistory, CleanBranches, ApplyPatch, CompareWithBranch,
         CompareWithRevision, CompareWithClipboard, CompareWithFile, SplitDown, Unsplit, NextSplit, NewProjectWindow, MoveToNewWindow, SaveLayout, SwitchLayout, Themes, TogglePreview, DatabaseTool, PluginsPage, ProfileSelected, OpenProfile, RunCoverage, ClearMarks,
         AttachToProcess, RunToCursor, EditBreakpoint, MuteBreakpoints, EvaluateExpression, IndexActivity, PauseIndexing, CheckUpdates, Licences, ManageProjects, NextProject, PreviousProject, CloseProject, Worktrees, CheckAllFiles, LocalHistory, ToggleBookmark, Bookmarks, RecentLocations, PasteFromHistory, Scratch, Todos, PeekDefinition, WriteCommitMessage, EditWithAgent, ExplainWithAgent, ReviewWithAgent, FixRunWithAgent
     ]
@@ -139,7 +139,12 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "Git", "Merge", MergeBranch;
         "Git", "Rebase", RebaseBranch;
         "Git", "Resolve Conflicts", ResolveConflicts;
+        "Git", "Settle Conflicts with One Answer", ResolveKnown;
+        "Git", "Undo Git Command", UndoGit;
+        "Git", "Redo Git Command", RedoGit;
+        "Git", "Edit History", EditHistory;
         "Git", "Stash Changes", Stash;
+        "Git", "Stash Ticked Files", StashChosen;
         "Git", "Unstash Changes", Unstash;
         "Git", "Show Diff", ShowDiff;
         "Git", "Compare with Branch", CompareWithBranch;
@@ -148,6 +153,9 @@ pub fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         "Git", "Compare with File", CompareWithFile;
         "Git", "Annotate with Git Blame", Annotate;
         "Git", "Show File History", FileHistory;
+        "Git", "Show History of Selected Lines", LineHistory;
+        "Git", "Apply Patch from Clipboard", ApplyPatch;
+        "Git", "Clean Up Finished Branches", CleanBranches;
         "Database", "Run Statement at the Caret", database::RunStatement;
         "Database", "Stop the Running Statement", database::StopStatement;
         "Database", "Query History", database::QueryHistory;
@@ -289,7 +297,7 @@ fn chosen(name: &str, settings: &crate::settings::Settings) -> Option<Vec<String
 fn shared(binding: &KeyBinding) -> bool {
     binding.predicate().is_none_or(|p| {
         let text = p.to_string();
-        !["Picker", "Grid", "Terminal", "Merge", "Table", "Console", "Composer", "Tree", "Projects", "Diff"].iter().any(|own| text.contains(own) && !text.contains(&format!("!{own}")))
+        !["Picker", "Grid", "Terminal", "Merge", "Table", "Console", "Composer", "Tree", "Projects", "Diff", "History"].iter().any(|own| text.contains(own) && !text.contains(&format!("!{own}")))
     })
 }
 
@@ -445,6 +453,7 @@ fn built_in() -> Vec<KeyBinding> {
         KeyBinding::new(cmd!("alt-left"), merge_view::TakeOurs, Some("Merge")),
         KeyBinding::new(cmd!("alt-right"), merge_view::TakeTheirs, Some("Merge")),
         KeyBinding::new(cmd!("enter"), merge_view::FinishFile, Some("Merge")),
+        KeyBinding::new(cmd!("enter"), crate::history_view::Apply, Some("History")),
         // Data
         KeyBinding::new("left", grid::CellLeft, Some("Grid")),
         KeyBinding::new("right", grid::CellRight, Some("Grid")),
@@ -463,7 +472,7 @@ fn built_in() -> Vec<KeyBinding> {
         KeyBinding::new(cmd!("alt-n"), grid::SetNull, Some("Grid")),
         KeyBinding::new(cmd!("c"), grid::CopyCells, Some("Grid")),
         KeyBinding::new(cmd!("enter"), database::SubmitChanges, Some("Table")),
-        KeyBinding::new(cmd!("enter"), database::RunStatement, Some("Workspace && !Merge")),
+        KeyBinding::new(cmd!("enter"), database::RunStatement, Some("Workspace && !Merge && !History")),
         KeyBinding::new(cmd!("alt-e"), database::QueryHistory, Some("Console")),
         // Terminal
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-shift-c" }, terminal::CopyOutput, Some("Terminal")),
@@ -541,6 +550,9 @@ fn built_in() -> Vec<KeyBinding> {
         KeyBinding::new(cmd!("shift-p"), TogglePreview, None),
         KeyBinding::new(cmd!("="), BiggerText, None),
         KeyBinding::new(cmd!("-"), SmallerText, None),
+        // After what the editor does with it: in a merge the fix is the suggestion.
+        KeyBinding::new("alt-enter", merge_view::UseAnswer, Some("Merge")),
+        KeyBinding::new("alt-enter", merge_view::UseAnswer, Some("Merge > Editor")),
     ];
     macro_rules! numbers {
         ($($at:literal $digit:literal),*) => {

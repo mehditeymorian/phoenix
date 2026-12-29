@@ -171,7 +171,7 @@ impl Repo {
         status.conflicts.sort_by(|a, b| a.path.cmp(&b.path));
     }
 
-    fn may_collide(&self, args: &[&str]) -> Result<Outcome> {
+    pub(crate) fn may_collide(&self, args: &[&str]) -> Result<Outcome> {
         match self.run(args) {
             Ok(_) => Ok(Outcome::Done),
             Err(error) => {
@@ -204,6 +204,10 @@ impl Repo {
 
     /// Carries on after the conflicts are resolved. A rebase may stop again at a later commit.
     pub fn continue_operation(&self) -> Result<Outcome> {
+        self.carry_on().inspect(|o| self.operation_ended(*o))
+    }
+
+    fn carry_on(&self) -> Result<Outcome> {
         let status = self.status()?;
         let operation = status.operation.context("there is nothing to continue")?;
         if let Some(left) = status.conflicts.iter().find(|c| !c.resolved) {
@@ -221,12 +225,15 @@ impl Repo {
 
     pub fn abort_operation(&self) -> Result<()> {
         let operation = self.status()?.operation.context("there is nothing to abort")?;
-        self.run(&[operation.command(), "--abort"]).map(|_| ())
+        self.run(&[operation.command(), "--abort"])?;
+        self.operation_aborted();
+        self.release_fixup();
+        Ok(())
     }
 
     pub fn skip_commit(&self) -> Result<Outcome> {
         let operation = self.status()?.operation.context("there is nothing to skip")?;
-        self.may_collide(&[operation.command(), "--skip"])
+        self.may_collide(&[operation.command(), "--skip"]).inspect(|o| self.operation_ended(*o))
     }
 
     // ---------------------------------------------------------------- conflicts
@@ -286,7 +293,17 @@ impl Repo {
 
     // ---------------------------------------------------------------- history
 
+    pub(crate) fn log_with(&self, more: &[&str]) -> Result<Vec<Commit>> {
+        let mut args = vec!["log", "--date=format:%d %b %Y %H:%M", "--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s%x1f%D%x1e"];
+        args.extend(more);
+        Ok(parse_log(&self.text(&args)?))
+    }
+
     pub fn log(&self, query: &LogQuery) -> Result<Vec<Commit>> {
+        let words = Words::read(&query.text);
+        if words.narrow() {
+            return self.log_with(&words.args(query).iter().map(String::as_str).collect::<Vec<_>>());
+        }
         let limit = format!("-n{}", query.limit.max(1));
         let mut args = vec!["log", &limit, "--date=format:%d %b %Y %H:%M", "--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s%x1f%D%x1e"];
         let text = query.text.trim().to_string();
@@ -322,7 +339,7 @@ impl Repo {
             let mut seen = std::collections::HashSet::new();
             commits.retain(|c| seen.insert(c.hash.clone()));
         }
-        Ok(commits)
+        Ok(if query.all { children_first(commits) } else { commits })
     }
 
     /// What differs between two revisions. Without `to`, the files on disk.
@@ -372,9 +389,17 @@ impl Repo {
             .collect())
     }
     pub fn stash(&self, message: &str) -> Result<()> {
+        self.stash_files(message, &[])
+    }
+    /// Puts away only these files, or everything when there are none.
+    pub fn stash_files(&self, message: &str, paths: &[String]) -> Result<()> {
         let mut args = vec!["stash", "push", "--include-untracked"];
         if !message.trim().is_empty() {
             args.extend(["-m", message]);
+        }
+        if !paths.is_empty() {
+            args.push("--");
+            args.extend(paths.iter().map(String::as_str));
         }
         self.run(&args).map(|_| ())
     }
@@ -440,6 +465,84 @@ impl Repo {
     }
 }
 
+/// What was typed into the search of the log: plain words, and `author:`, `code:`, `branch:`, `file:`, `since:` and
+/// `until:` with a value, which may be in quotes.
+#[derive(Debug, Default, PartialEq)]
+pub struct Words {
+    plain: String,
+    named: Vec<(String, String)>,
+}
+
+impl Words {
+    pub fn read(text: &str) -> Self {
+        let mut words = Self::default();
+        let (mut parts, mut now, mut quoted) = (Vec::new(), String::new(), false);
+        for c in text.chars() {
+            match c {
+                '"' => quoted = !quoted,
+                c if c.is_whitespace() && !quoted => parts.push(std::mem::take(&mut now)),
+                c => now.push(c),
+            }
+        }
+        parts.push(now);
+        for part in parts.into_iter().filter(|p| !p.is_empty()) {
+            match part.split_once(':') {
+                Some((name @ ("author" | "code" | "branch" | "file" | "since" | "until"), value)) => if !value.is_empty() { words.named.push((name.into(), value.into())) },
+                _ => { if !words.plain.is_empty() { words.plain.push(' ') } words.plain.push_str(&part) }
+            }
+        }
+        words
+    }
+
+    /// Whether something with a name was asked for.
+    pub fn narrow(&self) -> bool {
+        !self.named.is_empty()
+    }
+
+    fn args(&self, query: &LogQuery) -> Vec<String> {
+        // Code is looked for exactly as it is written, and git's switch for the case is for everything. So names and
+        // messages get patterns that allow both.
+        let any_case = |text: &str| -> String {
+            text.chars().map(|c| match c {
+                c if c.is_alphabetic() => format!("[{}{}]", c.to_lowercase(), c.to_uppercase()),
+                '.' | '[' | ']' | '*' | '^' | '$' | '\\' => format!("\\{c}"),
+                c => c.to_string(),
+            }).collect()
+        };
+        let mut args = vec![format!("-n{}", query.limit.max(1)), "--basic-regexp".into()];
+        if !self.plain.is_empty() {
+            args.push(format!("--grep={}", any_case(&self.plain)));
+        }
+        // `2w` is easier to type than `2 weeks ago`.
+        let when = |v: &str| {
+            let unit = v.chars().last().and_then(|c| [('h', "hours"), ('d', "days"), ('w', "weeks"), ('m', "months"), ('y', "years")].into_iter().find(|u| u.0 == c));
+            match (v[..v.len() - v.chars().last().map_or(0, char::len_utf8)].parse::<u32>(), unit) { (Ok(n), Some((_, unit))) => format!("{n} {unit} ago"), _ => v.to_string() }
+        };
+        let (mut branches, mut files) = (Vec::new(), Vec::new());
+        for (name, value) in &self.named {
+            match name.as_str() {
+                "author" => args.push(format!("--author={}", any_case(value))),
+                // Commits that added or removed this text.
+                "code" => args.push(format!("-S{value}")),
+                "since" => args.push(format!("--since={}", when(value))),
+                "until" => args.push(format!("--until={}", when(value))),
+                // By part of the name, and a value never becomes an option.
+                "branch" => branches.extend([format!("--branches=*{value}*"), format!("--remotes=*{value}*")]),
+                _ => files.push(format!(":(icase,glob)**/*{value}*")),
+            }
+        }
+        if !branches.is_empty() {
+            args.extend(branches);
+        } else if query.all {
+            args.extend(["--branches", "--remotes", "--tags", "HEAD"].map(String::from));
+        }
+        args.push("--".into());
+        args.extend(files);
+        args.extend(query.path.clone());
+        args
+    }
+}
+
 fn parse_log(output: &str) -> Vec<Commit> {
     let record = |record: &str| {
         let mut fields = record.trim_start().split('\x1f').map(str::to_string);
@@ -453,6 +556,29 @@ fn parse_log(output: &str) -> Vec<Commit> {
         })
     };
     output.split('\x1e').filter_map(record).collect()
+}
+
+/// Puts every commit before its parents and otherwise changes nothing. Git sorts by time, and a rebase makes many
+/// commits in one second.
+fn children_first(commits: Vec<Commit>) -> Vec<Commit> {
+    use std::cmp::Reverse;
+    let place: std::collections::HashMap<&str, usize> = commits.iter().enumerate().map(|(i, c)| (c.hash.as_str(), i)).collect();
+    let parents: Vec<Vec<usize>> = commits.iter().map(|c| c.parents.iter().filter_map(|p| place.get(p.as_str()).copied()).collect()).collect();
+    let mut waiting = vec![0usize; commits.len()];
+    parents.iter().flatten().for_each(|p| waiting[*p] += 1);
+    let mut ready: std::collections::BinaryHeap<Reverse<usize>> = (0..commits.len()).filter(|i| waiting[*i] == 0).map(Reverse).collect();
+    let mut order = Vec::with_capacity(commits.len());
+    while let Some(Reverse(i)) = ready.pop() {
+        order.push(i);
+        for p in &parents[i] {
+            waiting[*p] -= 1;
+            if waiting[*p] == 0 {
+                ready.push(Reverse(*p));
+            }
+        }
+    }
+    let mut commits: Vec<Option<Commit>> = commits.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| commits[i].take()).collect()
 }
 
 /// One row of the commit graph: the commit's lane, and lines from lanes above to lanes below.
@@ -526,17 +652,17 @@ pub fn within(repo: &Repo, path: &Path) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    struct Folder(std::path::PathBuf);
+    pub struct Folder(std::path::PathBuf);
     impl Drop for Folder {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
-    fn repo(name: &str) -> (Repo, Folder) {
+    pub fn repo(name: &str) -> (Repo, Folder) {
         let root = std::env::temp_dir().join(format!("phoenix-vcs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -548,14 +674,14 @@ mod tests {
         (repo, Folder(root))
     }
 
-    fn save(repo: &Repo, path: &str, text: &str, message: &str) {
+    pub fn save(repo: &Repo, path: &str, text: &str, message: &str) {
         std::fs::write(repo.root.join(path), text).unwrap();
         repo.run(&["add", "-A"]).unwrap();
         repo.run(&["commit", "-qm", message]).unwrap();
     }
 
     /// main and feature both change line 2 of a.txt.
-    fn diverged(name: &str) -> (Repo, Folder) {
+    pub fn diverged(name: &str) -> (Repo, Folder) {
         let (r, f) = repo(name);
         save(&r, "a.txt", "one\ntwo\nthree\n", "base");
         r.create_branch("feature").unwrap();
@@ -587,6 +713,26 @@ mod tests {
         let s = r.status().unwrap();
         assert!(s.operation.is_none() && s.conflicts.is_empty());
         assert_eq!(r.log(&LogQuery { limit: 9, ..Default::default() }).unwrap()[0].parents.len(), 2);
+    }
+
+    #[test]
+    fn the_log_can_be_asked_precisely() {
+        let words = Words::read("fix author:\"T One\" since:2w the bug");
+        assert_eq!((words.plain.as_str(), words.named.len()), ("fix the bug", 2));
+        assert!(words.args(&LogQuery::default()).contains(&"--since=2 weeks ago".to_string()));
+        let (r, _f) = diverged("words");
+        let find = |text: &str| r.log(&LogQuery { limit: 9, all: true, text: text.into(), ..Default::default() }).unwrap().into_iter().map(|c| c.subject).collect::<Vec<_>>();
+        assert_eq!(find("code:TWO author:T SIDE"), ["feature side"]);
+        assert_eq!(find("branch:feat side"), ["feature side"]);
+        assert_eq!(find("author:t since:1d file:A.T").len(), 3);
+        assert!(find("author:nobody").is_empty());
+    }
+
+    #[test]
+    fn a_child_comes_before_its_parent() {
+        let c = |hash: &str, parents: &[&str]| Commit { hash: hash.into(), parents: parents.iter().map(|p| p.to_string()).collect(), author: String::new(), when: String::new(), subject: String::new(), refs: String::new() };
+        let got = children_first(vec![c("d", &["c"]), c("a", &[]), c("x", &["a"]), c("c", &["b", "gone"]), c("b", &["a"])]);
+        assert_eq!(got.iter().map(|c| c.hash.as_str()).collect::<String>(), "dxcba");
     }
 
     #[test]

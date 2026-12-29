@@ -78,7 +78,8 @@ impl Repo {
         command
             .arg("-C")
             .arg(&self.root)
-            .args(["-c", "core.quotepath=false"])
+            // With rerere git remembers how a conflict was resolved, for when a rebase brings it up again.
+            .args(["-c", "core.quotepath=false", "-c", "rerere.enabled=true"])
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_EDITOR", "true")
@@ -262,7 +263,7 @@ impl Repo {
     }
 
     pub fn branches(&self) -> Result<Vec<(String, bool)>> {
-        let output = self.text(&["for-each-ref", "--sort=-committerdate", "--format=%(HEAD)%(refname:short)", "refs/heads", "refs/remotes"])?;
+        let output = self.text(&["for-each-ref", "--sort=-committerdate", "--format=%(HEAD)%(refname:lstrip=2)", "refs/heads", "refs/remotes"])?;
         Ok(output
             .lines()
             .filter(|l| !l.ends_with("/HEAD") && l.len() > 1)

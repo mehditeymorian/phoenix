@@ -131,6 +131,23 @@ pub fn simple(base: &str, ours: &str, theirs: &str) -> Option<String> {
     Some(out)
 }
 
+/// Joins changes that only touch, which git calls a conflict. None when they overlap.
+pub fn apart(base: &[&str], ours: &[&str], theirs: &[&str]) -> Option<String> {
+    let chunks = compare(base, ours, theirs, false);
+    if base.is_empty() || chunks.iter().any(|c| c.side == Side::Conflict) {
+        return None;
+    }
+    let (mut out, mut at) = (String::new(), 0);
+    for c in &chunks {
+        out.extend(base[at..c.base.start as usize].iter().copied());
+        let (list, range) = if c.side == Side::Theirs { (theirs, &c.theirs) } else { (ours, &c.ours) };
+        out.extend(list[range.start as usize..range.end as usize].iter().copied());
+        at = c.base.end as usize;
+    }
+    out.extend(base[at..].iter().copied());
+    Some(out)
+}
+
 /// Byte ranges that differ inside two versions of the same lines. Empty when nearly everything did.
 pub fn inline(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     if old.len() + new.len() > 20_000 {

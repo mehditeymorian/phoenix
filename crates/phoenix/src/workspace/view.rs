@@ -1378,7 +1378,7 @@ impl Workspace {
             StepOut => |t, _w, cx| t.project.update(cx, |p, cx| p.debug_step("stepOut", cx));
             ToggleBreakpoint => |t, _w, cx| if let (Some(e), Some(path)) = (t.active_editor(), t.active_path(cx)) { let line = e.read(cx).position(cx).line; t.project.update(cx, |p, cx| p.toggle_breakpoint(&path, line, cx)); e.update(cx, |_, cx| cx.notify()) };
             CommitChanges => |t, w, cx| { t.show_tool(Tool::Commit, cx); let f = t.commit.read(cx).message.read(cx).focus.clone(); w.focus(&f, cx) };
-            Push => |t, _w, cx| t.push(cx);
+            Push => |t, w, cx| t.push_asking(w, cx);
             Pull => |t, w, cx| t.pull(w, cx);
             Fetch => |t, _w, cx| t.fetch(cx);
             MergeBranch => |t, w, cx| t.merge_branch(w, cx);
@@ -1394,6 +1394,14 @@ impl Workspace {
             ShowDiff => |t, w, cx| t.show_diff(w, cx);
             Annotate => |t, _w, cx| t.annotate(cx);
             FileHistory => |t, _w, cx| t.file_history(cx);
+            LineHistory => |t, _w, cx| t.line_history(cx);
+            ResolveKnown => |t, _w, cx| t.resolve_known(cx);
+            UndoGit => |t, _w, cx| t.git_back(true, cx);
+            RedoGit => |t, _w, cx| t.git_back(false, cx);
+            EditHistory => |t, w, cx| t.edit_recent_history(w, cx);
+            StashChosen => |t, w, cx| t.stash_chosen(w, cx);
+            CleanBranches => |t, w, cx| t.clean_branches(w, cx);
+            ApplyPatch => |t, _w, cx| t.apply_patch(cx);
             ProjectTool => |t, w, cx| t.toggle_tool(Tool::Project, w, cx);
             CommitTool => |t, w, cx| t.toggle_tool(Tool::Commit, w, cx);
             StructureTool => |t, w, cx| t.toggle_tool(Tool::Structure, w, cx);
@@ -1550,6 +1558,9 @@ impl Render for Workspace {
                 .text_size(px(13.))
                 .child(icon(if error { "problems" } else { "check" }, if error { theme.error } else { theme.added }))
                 .child(div().min_w(px(0.)).child(text))
+                .children(self.toast_back.map(|undo| {
+                    div().id("toast-back").flex_none().cursor_pointer().text_color(theme.accent).font_weight(FontWeight::MEDIUM).child(if undo { "Undo" } else { "Redo" }).on_click(cx.listener(move |this, _, _, cx| this.git_back(undo, cx)))
+                }))
                 .child(div().id("toast-close").flex_none().size(px(18.)).flex().items_center().justify_center().rounded(px(5.)).cursor_pointer().hover(|s| s.bg(theme.hover)).child(small_icon("close", theme.muted).size(px(11.))).on_click(cx.listener(|this, _, _, cx| {
                     this.toast = None;
                     cx.notify();

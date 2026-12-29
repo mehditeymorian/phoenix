@@ -3,10 +3,11 @@ use super::navigate::{glyph, item};
 use super::*;
 use crate::merge_view::MergeView;
 use crate::picker::{Item, fixed};
+use phoenix_core::undo::Risk;
 use phoenix_core::vcs::{LogQuery, Outcome};
 
 impl Workspace {
-    fn repo(&mut self, cx: &mut Context<Self>) -> Option<phoenix_core::git::Repo> {
+    pub(super) fn repo(&mut self, cx: &mut Context<Self>) -> Option<phoenix_core::git::Repo> {
         let repo = self.project.read(cx).repo.clone();
         if repo.is_none() {
             self.show_toast("This folder is not a git repository".into(), false, cx);
@@ -15,19 +16,24 @@ impl Workspace {
     }
 
     /// Runs a command that may stop at conflicts. Open files are saved first, so git sees them.
-    fn git_run(&mut self, done: impl Into<String>, work: impl FnOnce(&phoenix_core::git::Repo) -> anyhow::Result<Outcome> + Send + 'static, cx: &mut Context<Self>) {
-        self.save_everything(cx);
-        self.project.update(cx, |p, cx| p.git_operation(done.into(), work, cx)).detach();
+    pub(super) fn git_run(&mut self, done: impl Into<String>, work: impl FnOnce(&phoenix_core::git::Repo) -> anyhow::Result<Outcome> + Send + 'static, cx: &mut Context<Self>) {
+        self.git_risk(done, Risk::None, work, cx);
     }
 
-    fn git_do(&mut self, done: impl Into<String>, work: impl FnOnce(&phoenix_core::git::Repo) -> anyhow::Result<()> + Send + 'static, cx: &mut Context<Self>) {
+    /// The same for a command that can lose more than the place of a branch.
+    pub(super) fn git_risk(&mut self, done: impl Into<String>, risk: Risk, work: impl FnOnce(&phoenix_core::git::Repo) -> anyhow::Result<Outcome> + Send + 'static, cx: &mut Context<Self>) {
+        self.save_everything(cx);
+        self.project.update(cx, |p, cx| p.git_operation(done.into(), risk, work, cx)).detach();
+    }
+
+    pub(super) fn git_do(&mut self, done: impl Into<String>, work: impl FnOnce(&phoenix_core::git::Repo) -> anyhow::Result<()> + Send + 'static, cx: &mut Context<Self>) {
         self.git_run(done, move |repo| work(repo).map(|_| Outcome::Done), cx);
     }
 
     // ---------------------------------------------------------------- branches
 
     /// Asks for a branch, then hands it over.
-    fn choose_branch(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>, act: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static) {
+    pub(super) fn choose_branch(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>, act: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static) {
         let Some(repo) = self.repo(cx) else { return };
         let list = cx.background_executor().spawn(async move { repo.branches().unwrap_or_default() });
         let (title, act) = (title.to_string(), Rc::new(act));
@@ -47,9 +53,10 @@ impl Workspace {
 
     pub fn branches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.repo(cx) else { return };
-        let list = cx.background_executor().spawn(async move { repo.branches().unwrap_or_default() });
+        let packs = self.project.read(cx).packs.clone();
+        let list = cx.background_executor().spawn(async move { (repo.branches().unwrap_or_default(), repo.undoable().0.map(|s| s.label), Self::ahead_of_us(&repo, &packs)) });
         cx.spawn_in(window, async move |this, cx| {
-            let branches = list.await;
+            let (branches, last, trunk) = list.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let git = this.project.read(cx).git.clone();
                 let sync = match (git.ahead, git.behind) {
@@ -60,10 +67,16 @@ impl Workspace {
                 };
                 let mut items = vec![
                     item(glyph("pull"), "Update project", "git pull", Self::later(cx, |w, window, cx| w.pull(window, cx))),
-                    item(glyph("push"), "Push", sync, Self::later(cx, |w, _, cx| w.push(cx))),
+                    item(glyph("push"), "Push", sync, Self::later(cx, |w, window, cx| w.push_asking(window, cx))),
                     item(glyph("plus"), "New branch…", "", Self::later(cx, |w, window, cx| w.new_branch(None, window, cx))),
                     item(glyph("stash"), "Stash changes…", "", Self::later(cx, |w, window, cx| w.stash(window, cx))),
                 ];
+                if let Some(last) = last {
+                    items.push(item(glyph("rollback"), format!("Undo: {last}"), "", Self::later(cx, |w, _, cx| w.git_back(true, cx))));
+                }
+                if let Some((name, detail)) = trunk {
+                    items.insert(0, item(glyph("merge"), format!("Bring in {name}…"), detail, Self::later(cx, move |w, window, cx| w.branch_menu(name.clone(), false, window, cx))));
+                }
                 items.extend(branches.into_iter().map(|(name, current)| {
                     let branch = name.clone();
                     let base = item(glyph(if current { "check" } else { "branch" }), name, if current { "current" } else { "" }, Self::later(cx, move |w, window, cx| w.branch_menu(branch.clone(), current, window, cx)));
@@ -75,8 +88,24 @@ impl Workspace {
         .detach();
     }
 
-    /// What can be done with one branch.
-    fn branch_menu(&mut self, name: String, current: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// What can be done with one branch. Looks first whether bringing it in would collide.
+    pub(super) fn branch_menu(&mut self, name: String, current: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo(cx).filter(|_| !current) else { return self.show_branch_menu(name, current, String::new(), window, cx) };
+        let (packs, other) = (self.project.read(cx).packs.clone(), name.clone());
+        let look = cx.background_executor().spawn(async move { Self::foresee(&repo, &packs, &other) });
+        let limit = cx.background_executor().timer(Duration::from_millis(1500));
+        cx.spawn_in(window, async move |this, cx| {
+            // A menu that waits is worse than one that knows less.
+            let found = match futures::future::select(Box::pin(look), Box::pin(limit)).await {
+                futures::future::Either::Left((found, _)) => found,
+                _ => String::new(),
+            };
+            let _ = this.update_in(cx, |this, window, cx| this.show_branch_menu(name, current, found, window, cx));
+        })
+        .detach();
+    }
+
+    fn show_branch_menu(&mut self, name: String, current: bool, found: String, window: &mut Window, cx: &mut Context<Self>) {
         let here = self.project.read(cx).git.branch.clone();
         let remote = name.contains('/') && name.starts_with("origin/");
         let mut items = Vec::new();
@@ -87,9 +116,9 @@ impl Workspace {
         if !current {
             add("check", "Checkout".into(), "", Box::new(|w, name, _, cx| w.git_do(format!("Now on {name}"), move |r| r.checkout(&name), cx)));
             let into = here.clone();
-            add("merge", format!("Merge into {here}"), "", Box::new(move |w, name, _, cx| w.git_run(format!("Merged {name} into {into}"), move |r| r.merge(&name), cx)));
+            add("merge", format!("Merge into {here}"), &found, Box::new(move |w, name, _, cx| w.git_run(format!("Merged {name} into {into}"), move |r| r.merge(&name), cx)));
             let mine = here.clone();
-            add("commit", format!("Rebase {here} onto it"), "", Box::new(move |w, name, _, cx| w.git_run(format!("Rebased {mine} onto {name}"), move |r| r.rebase(&name), cx)));
+            add("commit", format!("Rebase {here} onto it"), "puts your commits after its own", Box::new(move |w, name, _, cx| w.git_run(format!("Rebased {mine} onto {name}"), move |r| r.rebase(&name), cx)));
             let mine = here.clone();
             add("compare", format!("Compare with {here}"), "commits and files", Box::new(move |w, name, window, cx| w.compare_revisions(name, Some(mine.clone()), window, cx)));
             add("compare", "Compare with files on disk".into(), "", Box::new(|w, name, window, cx| w.compare_revisions(name, None, window, cx)));
@@ -106,7 +135,7 @@ impl Workspace {
             }));
             if !current {
                 add("close", "Delete…".into(), "", Box::new(|w, name, window, cx| {
-                    let text = format!("Delete the branch {name}? Commits that exist only on it become hard to find.");
+                    let text = format!("Delete the branch {name}? Undo brings it back, also when it has commits that are nowhere else.");
                     w.confirm("Delete branch", &text, "Delete", window, cx, move |w, _, cx| {
                         let name = name.clone();
                         w.git_do(format!("Deleted {name}"), move |r| r.delete_branch(&name, true), cx);
@@ -114,7 +143,7 @@ impl Workspace {
                 }));
             }
         }
-        self.pick(&name, "Filter", vec![], 0, "", 440., fixed(items), window, cx);
+        self.pick(&name, "Filter", vec![], 0, "", 620., fixed(items), window, cx);
     }
 
     fn new_branch(&mut self, from: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -134,10 +163,6 @@ impl Workspace {
     pub fn rebase_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let here = self.project.read(cx).git.branch.clone();
         self.choose_branch(&format!("Rebase {here} onto"), window, cx, |w, name, _, cx| w.git_run(format!("Rebased onto {name}"), move |r| r.rebase(&name), cx));
-    }
-
-    pub fn push(&mut self, cx: &mut Context<Self>) {
-        self.project.update(cx, |p, cx| p.git_command("Pushed".into(), |repo| repo.push(), cx)).detach();
     }
 
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
@@ -198,7 +223,7 @@ impl Workspace {
                     item(glyph("compare"), "Show what is in it", "", Self::later(cx, move |w, window, cx| w.compare_revisions(format!("{look}^"), Some(look.clone()), window, cx))),
                     item(glyph("close"), "Delete", "", Self::later(cx, move |w, window, cx| {
                         let n = drop.clone();
-                        w.confirm("Delete stash", "The changes in it are lost.", "Delete", window, cx, move |w, _, cx| { let n = n.clone(); w.git_do("Stash deleted", move |r| r.drop_stash(&n), cx) })
+                        w.confirm("Delete stash", "The changes in it go away with it.", "Delete", window, cx, move |w, _, cx| { let n = n.clone(); w.git_risk("Stash deleted", Risk::Stash(n.clone()), move |r| r.drop_stash(&n).map(|_| Outcome::Done), cx) })
                     })),
                 ];
                 w.pick(&s.message, "", vec![], 0, "", 440., fixed(items), window, cx);
@@ -214,13 +239,18 @@ impl Workspace {
     pub fn open_merge(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.repo(cx) else { return };
         let git = self.project.read(cx).git.clone();
-        let (reader, wanted) = (repo.clone(), path.to_string());
-        let work = cx.background_executor().spawn(async move { reader.conflict_texts(&wanted).map(|t| (t, reader.conflict_history(&wanted))) });
+        let (reader, wanted, packs) = (repo.clone(), path.to_string(), self.project.read(cx).packs.clone());
+        let work = cx.background_executor().spawn(async move {
+            let texts = reader.conflict_texts(&wanted)?;
+            let [base, ours, theirs] = texts.clone().map(|t| t.replace("\r\n", "\n"));
+            let answers = phoenix_core::resolve::answers(Some(&packs), wanted.as_ref(), &base, &ours, &theirs);
+            anyhow::Ok((texts, reader.conflict_history(&wanted), answers))
+        });
         let path = path.to_string();
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let (texts, history) = match result {
+                let (texts, history, answers) = match result {
                     Ok(found) => found,
                     Err(error) => return this.show_toast(format!("{path}: {error:#}"), true, cx),
                 };
@@ -229,7 +259,7 @@ impl Workspace {
                 let full = repo.root.join(&path);
                 let name = path.rsplit('/').next().unwrap_or(&path).to_string();
                 let key = format!("merge:{path}");
-                let view = cx.new(|cx| MergeView::new(path, repo, texts, names, history, &project, weak, window, cx));
+                let view = cx.new(|cx| MergeView::new(path, repo, texts, answers, names, history, &project, weak, window, cx));
                 let focus = view.focus_handle(cx);
                 this.close_view(&key, window, cx);
                 this.open_view(ViewTab { key, title: name.into(), icon: "merge", path: Some(full), view: view.into(), focus }, window, cx);
@@ -386,6 +416,7 @@ impl Workspace {
 
     /// What can be done with one commit, from the log.
     pub fn commit_menu(&mut self, commit: phoenix_core::git::Commit, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let own = self.rewriting_items(&commit, cx);
         let hash = commit.hash.clone();
         let short = hash[..8.min(hash.len())].to_string();
         let branch = self.project.read(cx).git.branch.clone();
@@ -395,6 +426,16 @@ impl Workspace {
             items.push(MenuItem::new(label, move |w, window, cx| act(w, hash.clone(), window, cx)));
         };
         add("Copy hash".into(), Box::new(|_, hash, _, cx| cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(hash))));
+        add("Copy as a patch".into(), Box::new(|w, hash, _, cx| {
+            let Some(repo) = w.project.read(cx).repo.clone() else { return };
+            match repo.patch_of(&hash) {
+                Ok(patch) => {
+                    cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(patch));
+                    w.show_toast("Copied. Apply Patch from Clipboard puts it into another project.".into(), false, cx)
+                }
+                Err(error) => w.show_toast(format!("{error:#}"), true, cx),
+            }
+        }));
         add("Compare with files on disk".into(), Box::new(|w, hash, window, cx| w.compare_revisions(hash, None, window, cx)));
         add(format!("Cherry-pick onto {branch}"), Box::new(|w, hash, _, cx| w.git_run("Cherry-picked", move |r| r.cherry_pick(&hash), cx)));
         add("Revert with a new commit".into(), Box::new(|w, hash, _, cx| w.git_run("Reverted", move |r| r.revert(&hash), cx)));
@@ -413,12 +454,17 @@ impl Workspace {
                 let hash = hash.clone();
                 w.confirm("Reset branch", &text, "Reset", window, cx, move |w, _, cx| {
                     let hash = hash.clone();
-                    w.git_do("Branch moved", move |r| r.reset(&hash, mode), cx)
+                    let risk = if mode == "--hard" { Risk::Work } else { Risk::None };
+                    w.git_risk("Branch moved", risk, move |r| r.reset(&hash, mode).map(|_| Outcome::Done), cx)
                 })
             }));
         };
         reset(format!("Move {branch} here, keep changes…"), "--mixed", format!("{branch} will point at {short}. The files on disk stay as they are."));
-        reset(format!("Move {branch} here, discard changes…"), "--hard", format!("{branch} will point at {short} and the files on disk will match it. Uncommitted work is lost."));
+        reset(format!("Move {branch} here, discard changes…"), "--hard", format!("{branch} will point at {short} and the files on disk will match it. Uncommitted work goes away; Undo brings it back."));
+        if !own.is_empty() {
+            items.push(MenuItem::separator());
+            items.extend(own);
+        }
         self.show_menu(at, items, window, cx);
     }
 

@@ -9,6 +9,7 @@ mod diff;
 mod editor;
 mod editor_view;
 mod grid;
+mod history_view;
 mod keymap;
 mod log_panel;
 mod markdown;
@@ -44,6 +45,8 @@ const HELP: &str = "Phoenix, a fast look into your projects
   phoenix file[:line] …     quick look: open files without a project
   phoenix mcp <folder>      serve a project's index to an agent over MCP
   phoenix check [path …]    look for syntax errors, in this folder unless told otherwise
+  phoenix resolve [folder]  settle the conflicts of a merge or rebase that have only one answer (--likely takes
+                            the probable ones too, --dry only tells)
   phoenix packs             list language packs
   phoenix packs add <id|folder>
   phoenix packs remove <id>
@@ -58,6 +61,7 @@ fn main() {
         Some("mcp") => return finish(phoenix_core::mcp::run_stdio(args.get(1).map_or(".", String::as_str).as_ref())),
         Some("packs") => return finish(packs(&args[1..])),
         Some("check") => return finish(check(&args[1..])),
+        Some("resolve") => return finish(resolve(&args[1..])),
         Some("update") => return finish(update(args.get(1).map_or("", String::as_str))),
         // A plugin that comes with Phoenix, in a process of its own.
         Some("plugin") => return finish(phoenix_plugins::run(args.get(1).map_or("", String::as_str))),
@@ -235,6 +239,31 @@ fn check(args: &[String]) -> anyhow::Result<()> {
     }
     eprintln!("{} files checked, {wrong} with syntax errors", checked.len());
     if wrong > 0 { std::process::exit(1) }
+    Ok(())
+}
+
+/// Leaves with 1 while conflicts remain, so that a script or an agent knows there is more to do.
+fn resolve(args: &[String]) -> anyhow::Result<()> {
+    let (options, folders): (Vec<&String>, Vec<&String>) = args.iter().partition(|a| a.starts_with("--"));
+    if let Some(other) = options.iter().find(|o| !["--likely", "--dry"].contains(&o.as_str())) {
+        anyhow::bail!("{other} is not an option. There are --likely and --dry.");
+    }
+    let has = |name: &str| options.iter().any(|o| *o == name);
+    let folder = folders.first().map_or(".", |f| f.as_str());
+    let repo = phoenix_core::git::Repo::find(folder.as_ref()).ok_or_else(|| anyhow::anyhow!("{folder} is not in a git repository"))?;
+    let packs = phoenix_core::pack::Registry::everything();
+    let reports = repo.resolve_known(Some(&packs), has("--likely"), !has("--dry"))?;
+    if reports.is_empty() {
+        println!("There are no conflicts");
+    }
+    for report in &reports {
+        match report.left {
+            0 => println!("{}: resolved", report.path),
+            left => println!("{}: {left} left", report.path),
+        }
+        report.reasons.iter().for_each(|why| println!("    {why}"));
+    }
+    if reports.iter().any(|r| r.left > 0) { std::process::exit(1) }
     Ok(())
 }
 

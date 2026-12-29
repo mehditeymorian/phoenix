@@ -9,7 +9,10 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use phoenix_core::git::{self, Change, ChangeKind};
 use phoenix_core::lsp::{Position, Severity};
-use std::collections::HashSet;
+use phoenix_core::resolve::{self, Outlook};
+use phoenix_core::undo::Risk;
+use phoenix_core::vcs::Outcome;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -45,18 +48,45 @@ pub struct CommitPanel {
     selected: Option<String>,
     amend: bool,
     busy: bool,
+    /// What is known about each file with conflicts.
+    outlooks: BTreeMap<String, Outlook>,
+    looking: Task<()>,
+    /// Files that rules settled, and why they could.
+    pub settled: HashMap<String, Vec<String>>,
 }
 
 impl CommitPanel {
     pub fn new(project: Entity<Project>, workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.subscribe(&project, |_, _, event, cx| {
-            if matches!(event, ProjectEvent::Git) {
+        cx.subscribe(&project, |this: &mut Self, _, event, cx| {
+            if matches!(event, ProjectEvent::Git | ProjectEvent::Conflicts) {
+                this.look_ahead(cx);
                 cx.notify();
             }
         })
         .detach();
         let message = Editor::simple(Mode::Text, "Commit message", window, cx);
-        Self { project, workspace, message, flipped: HashSet::new(), selected: None, amend: false, busy: false }
+        Self { project, workspace, message, flipped: HashSet::new(), selected: None, amend: false, busy: false, outlooks: BTreeMap::new(), looking: Task::ready(()), settled: HashMap::new() }
+    }
+
+    /// Finds out how much of the conflicts can be settled without anybody.
+    fn look_ahead(&mut self, cx: &mut Context<Self>) {
+        let project = self.project.read(cx);
+        let open: Vec<String> = project.git.conflicts.iter().filter(|c| !c.resolved && c.mergeable()).map(|c| c.path.clone()).collect();
+        let (Some(repo), packs) = (project.repo.clone().filter(|_| !open.is_empty()), project.packs.clone()) else {
+            self.outlooks.clear();
+            if self.project.read(cx).git.conflicts.is_empty() {
+                self.settled.clear();
+            }
+            return;
+        };
+        self.looking = cx.spawn(async move |this, cx| {
+            let work = async move { open.into_iter().take(200).filter_map(|path| Some((path.clone(), repo.outlook(Some(&packs), &path).ok()?))).collect() };
+            let found = cx.background_executor().spawn(work).await;
+            let _ = this.update(cx, |this, cx| {
+                this.outlooks = found;
+                cx.notify();
+            });
+        });
     }
 
     fn takes(&self, change: &Change) -> bool {
@@ -78,10 +108,11 @@ impl CommitPanel {
         self.busy = true;
         let left_out = self.project.read(cx).left_out.clone();
         let count = paths.len();
-        let done = format!("Committed {count} file{}{}", if count == 1 { "" } else { "s" }, if push { " and pushed" } else { "" });
+        let done = format!("Committed {count} file{}", if count == 1 { "" } else { "s" });
         let task = self.project.update(cx, |p, cx| {
-            p.git_command(
+            p.git_operation(
                 done,
+                Risk::Commit,
                 move |repo| {
                     // Files with changes left out are committed as the text without those changes.
                     let (mut whole, mut parts) = (Vec::new(), Vec::new());
@@ -103,16 +134,19 @@ impl CommitPanel {
                         }
                     }
                     repo.commit_parts(&whole, &parts, &message, amend)?;
-                    if push { repo.push() } else { Ok(()) }
+                    Ok(Outcome::Done)
                 },
                 cx,
             )
         });
         cx.spawn_in(window, async move |this, cx| {
-            let ok = task.await;
-            let _ = this.update(cx, |this, cx| {
+            let ok = task.await.is_some();
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 if ok {
+                    if push {
+                        let _ = this.workspace.update(cx, |w, cx| w.push_asking(window, cx));
+                    }
                     this.project.update(cx, |p, _| p.left_out.clear());
                     this.amend = false;
                     this.message.update(cx, |m, cx| m.set_value("", cx));
@@ -127,11 +161,11 @@ impl CommitPanel {
     fn rollback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(change) = self.selected.as_ref().and_then(|s| self.project.read(cx).git.changes.iter().find(|c| c.path == *s).cloned()) else { return };
         let project = self.project.clone();
-        let text = format!("Discard your changes to {}? They cannot be recovered.", change.path);
+        let text = format!("Discard your changes to {}? Undo brings them back.", change.path);
         let _ = self.workspace.update(cx, |w, cx| {
             w.confirm("Rollback", &text, "Discard changes", window, cx, move |_, _, cx| {
                 let change = change.clone();
-                project.update(cx, |p, cx| p.git_command("Changes discarded".into(), move |repo| repo.rollback(&[change]), cx)).detach();
+                project.update(cx, |p, cx| p.git_operation("Changes discarded".into(), Risk::Files(vec![change.clone()]), move |repo| repo.rollback(&[change]).map(|_| Outcome::Done), cx)).detach();
             })
         });
     }
@@ -153,13 +187,31 @@ impl CommitPanel {
             let (dir, name) = split_path(&c.path);
             let (open, undo, ours, theirs) = (c.path.clone(), c.path.clone(), c.path.clone(), c.path.clone());
             let (resolved, mergeable) = (c.resolved, c.mergeable());
+            let outlook = self.outlooks.get(&c.path).cloned().filter(|_| !resolved);
+            let easy = outlook.as_ref().is_some_and(|o| o.remembered || o.total > 0 && o.sure == o.total);
+            let command = resolve::generated(&c.path).filter(|_| !resolved && mergeable);
+            let (take, again) = (c.path.clone(), c.path.clone());
+            let state = match (&outlook, self.settled.get(&c.path).filter(|_| resolved)) {
+                (_, Some(why)) => { let mut seen = HashSet::new(); why.iter().filter(|w| seen.insert(w.as_str())).cloned().collect::<Vec<_>>().join(". ") }
+                (Some(o), _) if o.remembered => "resolved like last time".into(),
+                (Some(o), _) if o.edited => "no markers left in it".into(),
+                (Some(o), _) if o.total > 0 => {
+                    let count = if o.total == 1 { "1 conflict".to_string() } else { format!("{} conflicts", o.total) };
+                    match (o.sure, o.answered) {
+                        (s, _) if s == o.total => "settles itself".into(),
+                        (_, 0) => count,
+                        (_, a) => format!("{count}, {a} hint{}", if a == 1 { "" } else { "s" }),
+                    }
+                }
+                _ => c.describe().to_string(),
+            };
             let pill = |id: &'static str, label: &'static str, tip: String| {
                 let hover = theme.hover;
                 div()
                     .id((id, i))
                     .flex_none()
                     .h(px(20.))
-                    .px(px(7.))
+                    .px(px(5.))
                     .flex()
                     .items_center()
                     .rounded(px(5.))
@@ -178,13 +230,13 @@ impl CommitPanel {
             };
             list_row(("conflict", i), false, cx)
                 .h(px(44.))
-                .child(icon(if resolved { "check" } else { "merge" }, if resolved { theme.added } else { theme.error }))
+                .child(icon(if resolved { "check" } else if easy { "wand" } else { "merge" }, if resolved { theme.added } else if easy { theme.accent } else { theme.error }))
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(0.))
                         .child(div().truncate().line_height(px(17.)).when(resolved, |d| d.text_color(theme.muted)).child(name.to_string()))
-                        .child(div().truncate().line_height(px(15.)).text_size(px(11.5)).text_color(theme.faint).child(if dir.is_empty() { c.describe().to_string() } else { format!("{}, {dir}", c.describe()) })),
+                        .child(div().id(("about", i)).truncate().line_height(px(15.)).text_size(px(11.5)).text_color(theme.faint).tooltip({ let state = SharedString::from(state.clone()); move |_, cx| tooltip(state.clone(), cx) }).child(if dir.is_empty() || self.settled.contains_key(&c.path) { state } else { format!("{state}, {dir}") })),
                 )
                 .when(resolved, |d| {
                     d.child(pill("undo", "Undo", "Bring the conflict back".into()).on_click(cx.listener(move |this, _, _, cx| {
@@ -192,6 +244,18 @@ impl CommitPanel {
                         let _ = this.workspace.update(cx, |w, cx| w.unresolve(undo.clone(), cx));
                     })))
                 })
+                .when(outlook.as_ref().is_some_and(|o| o.edited || o.remembered), |d| {
+                    d.child(pill("as-is", "Accept", "Take the file as it is on disk".into()).on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        let _ = this.workspace.update(cx, |w, cx| w.accept_file(take.clone(), window, cx));
+                    })))
+                })
+                .children(command.map(|command| {
+                    pill("again", "Rewrite…", format!("A tool writes this file. Run {command}")).on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        let _ = this.workspace.update(cx, |w, cx| w.regenerate(again.clone(), window, cx));
+                    }))
+                }))
                 .when(!resolved, |d| {
                     d.child(pill("yours", "Yours", tip(true)).on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -213,6 +277,7 @@ impl CommitPanel {
                 }))
         });
         let rows: Vec<_> = rows.collect();
+        let easy = git.conflicts.iter().filter(|c| !c.resolved && self.outlooks.get(&c.path).is_some_and(|o| o.remembered || o.total > 0 && o.sure == o.total)).count();
         let more = git.conflicts.iter().any(|c| !c.resolved && c.mergeable());
         let stepping = git.operation.as_ref().is_some_and(|o| o.kind != phoenix_core::vcs::OperationKind::Merge);
         let act = |f: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
@@ -228,7 +293,10 @@ impl CommitPanel {
             .gap(px(8.))
             .border_t_1()
             .border_color(theme.border)
-            .child(button("continue", if more { "Resolve next" } else if stepping { "Continue" } else { "Finish merge" }, true, cx).when(left > 0 && !more, |d| d.opacity(0.5)).on_click(act(|w, window, cx| {
+            .when(easy > 0, |d| {
+                d.child(button("settle", format!("Settle {easy} file{}", if easy == 1 { "" } else { "s" }), true, cx).tooltip(|_, cx| tooltip("Files where every conflict has only one answer, such as imports of both sides. You can look at each and undo it.".into(), cx)).on_click(act(|w, _, cx| w.resolve_known(cx))))
+            })
+            .child(button("continue", if more { "Resolve next" } else if stepping { "Continue" } else { "Finish merge" }, easy == 0, cx).when(left > 0 && !more, |d| d.opacity(0.5)).on_click(act(|w, window, cx| {
                 if w.project.read(cx).git.conflicts.iter().any(|c| !c.resolved) {
                     w.next_conflict(window, cx);
                 } else {
@@ -261,6 +329,9 @@ impl Render for CommitPanel {
         let git = self.project.read(cx).git.clone();
         let has_repo = self.project.read(cx).repo.is_some();
         let header = panel_header("Commit", cx)
+            .child(icon_button("stash-chosen", "stash", "Stash the ticked files", cx).on_click(cx.listener(|this, _, window, cx| {
+                let _ = this.workspace.update(cx, |w, cx| w.stash_chosen(window, cx));
+            })))
             .child(icon_button("rollback", "rollback", "Discard changes to the selected file", cx).on_click(cx.listener(|this, _, window, cx| this.rollback(window, cx))))
             .child(icon_button("refresh", "refresh", "Refresh", cx).on_click(cx.listener(|this, _, _, cx| this.project.update(cx, |p, cx| p.refresh_git(cx)))));
         if !has_repo {

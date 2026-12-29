@@ -34,7 +34,7 @@ fn code_of(answer: &str) -> String {
 
 impl Workspace {
     /// Asks quietly and hands over the answer. Says so in the status bar meanwhile.
-    fn ask_quietly(&mut self, doing: &str, prompt: String, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static) {
+    pub(super) fn ask_quietly(&mut self, doing: &str, prompt: String, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static) {
         let Some(spec) = self.agent.read(cx).chosen() else {
             self.show_tool(Tool::Agent, cx);
             return self.show_toast("Choose an agent first. It is used for this too.".into(), false, cx);

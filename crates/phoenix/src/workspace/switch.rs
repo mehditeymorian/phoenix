@@ -86,11 +86,23 @@ impl Workspace {
                     Ok(found) => found,
                     Err(error) => return w.show_toast(format!("{error:#}"), true, cx),
                 };
+                // The first is the repository itself, which is not a copy to remove.
+                let others: Vec<_> = found.iter().skip(1).filter(|t| t.0 != root).cloned().collect();
                 let mut items: Vec<_> = found
                     .into_iter()
                     .filter(|t| t.0 != root)
                     .map(|(path, branch)| navigate::item(navigate::glyph("branch"), branch, &projects::short_path(&path), Self::later(cx, move |w, window, cx| w.switch_to(path.clone(), false, window, cx))))
                     .collect();
+                if !others.is_empty() {
+                    items.push(navigate::item(navigate::glyph("close"), "Remove a worktree…", "the folder goes, the branch stays", Self::later(cx, move |w, window, cx| {
+                        let items = others.iter().map(|(path, branch)| {
+                            let (at, name) = (path.clone(), branch.clone());
+                            navigate::item(navigate::glyph("branch"), branch.clone(), projects::short_path(path), Self::later(cx, move |w, window, cx| w.drop_worktree(at.clone(), name.clone(), window, cx)))
+                        });
+                        let items = items.collect();
+                        w.pick("Remove which one?", "Filter", vec![], 0, "", 560., crate::picker::fixed(items), window, cx);
+                    })));
+                }
                 items.push(navigate::item(navigate::glyph("plus"), "New worktree…", "a second folder on a branch of its own", Self::later(cx, |w, window, cx| w.new_worktree(window, cx))));
                 w.pick("Worktrees", "Filter", vec![], 0, "", 560., crate::picker::fixed(items), window, cx);
             });

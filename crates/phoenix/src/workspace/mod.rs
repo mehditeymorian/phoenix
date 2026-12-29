@@ -5,6 +5,7 @@ mod care;
 mod data;
 mod debug;
 mod git;
+mod git_more;
 pub mod layout;
 mod navigate;
 pub mod places;
@@ -200,6 +201,8 @@ pub struct Workspace {
     last_tool: Option<Tool>,
     return_focus: Option<FocusHandle>,
     toast: Option<(String, bool)>,
+    /// Whether the note offers to undo what it tells, or to do it again.
+    toast_back: Option<bool>,
     toast_timer: Task<()>,
     autosave: Task<()>,
     whispering: Task<()>,
@@ -370,6 +373,7 @@ impl Workspace {
             last_tool: None,
             return_focus: None,
             toast: None,
+            toast_back: None,
             toast_timer: Task::ready(()),
             autosave: Task::ready(()),
             whispering: Task::ready(()),
@@ -403,7 +407,7 @@ impl Workspace {
             if let ProjectEvent::Error(_) | ProjectEvent::Paused(..) | ProjectEvent::Conflicts = event {
                 self.call(cx);
             }
-            if let ProjectEvent::Error(_) | ProjectEvent::Notice(_) | ProjectEvent::Needs(_) | ProjectEvent::Conflicts = event {
+            if let ProjectEvent::Error(_) | ProjectEvent::Notice(_) | ProjectEvent::Did(_) | ProjectEvent::Needs(_) | ProjectEvent::Conflicts = event {
                 return;
             }
             if let ProjectEvent::Paused(path, line) = event {
@@ -412,10 +416,11 @@ impl Workspace {
             }
         }
         match event {
-            ProjectEvent::Error(_) | ProjectEvent::Needs(_) | ProjectEvent::Notice(_) | ProjectEvent::Paused(..) | ProjectEvent::Conflicts if !front => {}
+            ProjectEvent::Error(_) | ProjectEvent::Needs(_) | ProjectEvent::Notice(_) | ProjectEvent::Did(_) | ProjectEvent::Paused(..) | ProjectEvent::Conflicts if !front => {}
             ProjectEvent::Needs(program) => self.install_tool(program.clone(), None, window, cx),
             ProjectEvent::Error(text) => self.show_toast(text.clone(), true, cx),
             ProjectEvent::Notice(text) => self.show_toast(text.clone(), false, cx),
+            ProjectEvent::Did(text) => self.show_done(text.clone(), true, cx),
             ProjectEvent::Paused(path, line) => {
                 self.open_path(path, Some(Position { line: *line, column: 0 }), true, window, cx);
                 self.show_tool(Tool::Debug, cx);
@@ -461,6 +466,7 @@ impl Workspace {
 
     pub fn show_toast(&mut self, text: String, error: bool, cx: &mut Context<Self>) {
         self.toast = Some((text, error));
+        self.toast_back = None;
         self.toast_timer = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(if error { 9 } else { 4 })).await;
             let _ = this.update(cx, |this, cx| {
@@ -469,6 +475,19 @@ impl Workspace {
             });
         });
         cx.notify();
+    }
+
+    /// A note with a way back: Undo for something that was done, Redo for something that was undone.
+    pub fn show_done(&mut self, text: String, undo: bool, cx: &mut Context<Self>) {
+        self.show_toast(text, false, cx);
+        self.toast_back = Some(undo);
+        self.toast_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(9)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.toast = None;
+                cx.notify();
+            });
+        });
     }
 
     // ---------------------------------------------------------------- tabs

@@ -35,7 +35,7 @@ Or take the disk image from [Releases](https://github.com/mehditeymorian/phoenix
 
 **Giving an agent better eyes.** `phoenix mcp` offers the index, exact usages, problems and a syntax check to any agent that speaks MCP.
 
-**A check in a script or hook.** `phoenix check` looks for syntax errors in most of its 36 languages without building anything, and leaves with 1 when it finds one.
+**A check in a script or hook.** `phoenix check` looks for syntax errors in most of its 36 languages without building anything, and leaves with 1 when it finds one. `phoenix resolve` settles the conflicts of a merge or rebase that have only one answer, says why, and leaves with 1 while others remain.
 
 ## Features
 
@@ -44,6 +44,18 @@ Or take the disk image from [Releases](https://github.com/mehditeymorian/phoenix
 ![Tapping Shift twice, jumping to a function, then searching text with a live preview](docs/media/find.gif)
 
 Names match by their initials or any part. Text search has a live preview, and includes what you have not saved.
+
+### Merging that explains itself
+
+![Two of four files settle at once. In a third, each conflict comes with a suggestion and the reason for it](docs/media/settle.gif)
+
+Most conflicts are not disagreements: two imports, two functions at the end of a file, two entries in `package.json`. Phoenix recognises them, says why both can stay, and parses the file again before it offers anything. Files with only one possible answer settle with one click, and every other conflict is left to you, or to your agent, whose answers are shown and never used by themselves. A conflict you resolved once is resolved the same way next time.
+
+- **Before a merge** the branch menu says how many files would conflict, without touching any.
+- **After any Git command** there is Undo: merges, rebases, commits, deleted branches and stashes, even discarded changes.
+- **Edit History** rewords, joins, reorders and drops commits in one list, and changes can go straight into an older commit.
+- **Pushing** changed commits asks first, lists what would leave the server, and does nothing if someone else pushed.
+- **The log** finds `code:text`, `author:`, `branch:`, `file:` and `since:2w`, and the history of just the lines you selected.
 
 ### Suggestions without a model
 
@@ -64,7 +76,7 @@ Every window has the same two buttons. **Minimize** (<kbd>⇧</kbd> <kbd>Esc</kb
 | | |
 |---|---|
 | ![Stopped at a breakpoint, with values beside the code](docs/media/debugger.webp) | ![Three panes with two conflicts left](docs/media/merge.webp) |
-| **Debugger.** Values beside the code, conditions, watches, joining a running process. | **Git.** A merge editor in a tab, a commit graph, stashes, rebase, committing single changes. |
+| **Debugger.** Values beside the code, conditions, watches, joining a running process. | **Git.** Three panes that scroll together, a commit graph, stashes, worktrees, committing single changes. |
 | ![A filtered table](docs/media/database.webp) | ![The memory window over a light theme](docs/media/memory.webp) |
 | **Databases.** PostgreSQL, MySQL and SQLite. See the SQL before an edit runs. | **Memory, in the open.** One click shows what each process uses, and stops it. |
 
