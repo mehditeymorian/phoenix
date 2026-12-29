@@ -25,8 +25,20 @@ test_linux() {
   cargo test --locked --workspace
   tools/licenses target/licenses.txt
   tools/build-packs target/ci-packs
+  every_language target/ci-packs
   cargo build --locked -p phoenix
   tools/smoke target/debug/phoenix target/ci-packs
+}
+
+# Installs and loads each language, in folders of its own. Dart once shipped with a query that did not fit its grammar.
+every_language() {
+  local work catalog
+  catalog=$(cd "$1" && pwd)
+  work=$(mktemp -d)
+  shift
+  PHOENIX_CONFIG="$work/config" PHOENIX_CACHE="$work/cache" PHOENIX_CATALOG="$catalog" \
+    cargo run --release --locked -q -p phoenix-core --example engine "$@" -- packs
+  rm -rf "$work"
 }
 
 build_mac() {
@@ -35,6 +47,7 @@ build_mac() {
   rustup default stable
   tools/bundle-macos
   codesign --verify --deep --strict --verbose=2 dist/Phoenix.app
+  every_language dist/Phoenix.app/Contents/Resources/packs --target aarch64-apple-darwin
   tools/dmg
   mkdir -p out
   cp dist/Phoenix.dmg "out/Phoenix-$version-macos-arm64.dmg"

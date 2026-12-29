@@ -5,7 +5,22 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
+/// Says on the terminal why a pack does not load.
+struct Say;
+impl log::Log for Say {
+    fn enabled(&self, about: &log::Metadata) -> bool {
+        about.level() <= log::Level::Warn
+    }
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("{}", record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
 fn main() {
+    let _ = log::set_logger(&Say).map(|_| log::set_max_level(log::LevelFilter::Warn));
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or_default();
     let registry = Registry::open();
@@ -18,7 +33,8 @@ fn main() {
                 bad += !ok as i32;
                 println!("{} {}", if ok { "ok " } else { "BAD" }, manifest.id);
             }
-            std::process::exit(bad);
+            // Every language has to load, or it is one in name only.
+            std::process::exit(bad.min(1));
         }
         "index" => {
             let index = Index::open(Path::new(arg(1)), registry);
