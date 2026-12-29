@@ -55,8 +55,8 @@ Before anything is offered, the whole file is parsed with it. What breaks the fi
 
 | | Answered | As committed | Same lines, other place | Different |
 |---|---|---|---|---|
-| Sure, without go.sum | 274 | 217 | 22 | 35 |
-| Likely | 724 | 526 | 48 | 150 |
+| Sure, without go.sum | 273 | 219 | 20 | 34 |
+| Likely | 725 | 526 | 48 | 151 |
 
 Most of the different ones among the sure were read. Nearly all were tidied by hand in the same commit, such as an import that had become unused. Three kinds were real mistakes and are fixed: one name imported from two places, a lost indentation, and a function and a method of the same name. go.sum differs often because `go mod tidy` removes lines afterwards.
 

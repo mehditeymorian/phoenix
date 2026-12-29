@@ -13,6 +13,7 @@ Bug reports, language packs and plugins are the most useful things to send. For 
 cargo test --workspace
 tools/build-packs target/ci-packs && cargo build -p phoenix
 tools/smoke target/debug/phoenix target/ci-packs   # Linux: uses every command once, needs Xvfb, openbox and xdotool
+tools/bench dist/Phoenix.app out                   # Mac: measures on Kubernetes
 ```
 
 ## A language

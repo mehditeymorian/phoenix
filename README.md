@@ -33,7 +33,7 @@ The command also links `phoenix` into Homebrew's folder, `/usr/local/bin` or `~/
 
 **Working on several things at once.** Every project is a tab with its own files, tools and layout, and so is every Git worktree. A dot on a tab says that a run ended there or an agent needs an answer.
 
-**Finding your way in a large codebase.** Tap Shift twice for files, types, symbols and commands. Kubernetes, 32,000 files, takes 28 seconds to index once. After that its window is there in 0.7 s and a text search takes 42 ms.
+**Finding your way in a large codebase.** Tap Shift twice for files, types, symbols and commands. Kubernetes, 28,000 files, takes 15 seconds to index once. After that its window is there in a quarter of a second.
 
 **Giving an agent better eyes.** `phoenix mcp` offers the index, exact usages, problems and a syntax check to any agent that speaks MCP.
 
@@ -108,11 +108,13 @@ A plugin is a separate program in any language that reads and writes JSON lines.
 | **Work is not repeated** | Reopening a project reads only what changed. Indexing says why it runs, can be paused, and uses four threads at most. |
 | **Servers wait** | Reading and searching use the index. A language server starts at the first edit and stops after ten quiet minutes. |
 
-Measured on the Kubernetes repository (32,128 files, 5.7 million lines of Go), on a 4-core Linux machine with software rendering, in December 2026. Not measured on a Mac yet.
+Measured with [`tools/bench`](tools/bench) on Kubernetes 1.35 (28,347 files), on GitHub's Mac for builds: a virtual M2 Pro with 5 cores and 14 GB, macOS 26, Phoenix 0.10.2, December 2026.
 
-| First index | Opening again | Memory with the project open | A symbol among 898,000 | Text in every file |
+| First index | Window on screen, afterwards | Memory with the project open | A symbol among 710,000 | Text in every file |
 |---|---|---|---|---|
-| 28 s | 0.7 s | 44 MB private | 2 to 9 ms | 42 ms |
+| 14.8 s | 0.23 s | 45 MB | 1 to 4 ms | 5 to 20 ms |
+
+The very first search after a start reads the index from disk and takes longer: 87 ms for a symbol and 0.44 s for text. Language servers and agents use memory of their own.
 
 ## With your agent
 
