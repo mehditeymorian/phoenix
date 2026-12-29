@@ -40,6 +40,8 @@ build_mac() {
   cp dist/Phoenix.dmg "out/Phoenix-$version-macos-arm64.dmg"
   cp dist/Phoenix.zip "out/Phoenix-$version-macos-arm64.zip"
   open_app
+  # Numbers and a picture are for reading, so they never stop a release.
+  tools/bench dist/Phoenix.app out || echo "::warning::The measurements did not finish."
 }
 
 # Installs the app from the disk image the way a user would and requires a window that is still there ten seconds later.
@@ -138,7 +140,11 @@ update_itself() {
   touch "$app/Contents/old"
   "$app/Contents/MacOS/phoenix" update --again
   if [ -e "$app/Contents/old" ]; then echo "::error::The app did not replace itself."; exit 1; fi
-  PHOENIX_APPLICATIONS="$feed/Applications" PHOENIX_NO_OPEN=1 tools/install
+  mkdir "$feed/bin"
+  PHOENIX_APPLICATIONS="$feed/Applications" PHOENIX_COMMANDS="$feed/bin" PHOENIX_NO_OPEN=1 tools/install
+  # Through the link the app still has to find what is beside it.
+  [ "$("$feed/bin/phoenix" --version)" = "phoenix $version" ]
+  "$feed/bin/phoenix" packs | grep -q ' go '
   for copy in "$app" "$feed/Applications/Phoenix.app"; do
     codesign --verify --deep --strict "$copy"
     if xattr -p com.apple.quarantine "$copy" 2>/dev/null; then echo "::error::$copy would be refused."; exit 1; fi

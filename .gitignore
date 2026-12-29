@@ -3,3 +3,4 @@
 *.log
 /out
 /notes.md
+__pycache__/

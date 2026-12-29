@@ -1,0 +1,24 @@
+name: Something is wrong
+description: A crash, a wrong result, or something that looks or behaves oddly
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Steps to see it again help most. A picture is welcome.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Phoenix and macOS version
+      placeholder: Phoenix 0.10.1, macOS 26.1
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: What the terminal says
+      description: Optional. Start it with /Applications/Phoenix.app/Contents/MacOS/phoenix and copy what it prints. Look it over first, because it can hold names of files.
+      render: text

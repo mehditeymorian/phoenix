@@ -1,10 +1,9 @@
 //! New versions of Phoenix itself, from its GitHub releases.
 //!
-//! Asking is one anonymous request that says nothing about the user. While the repository is private only
-//! people signed in with GitHub's own `gh` tool can see releases, so that is tried second. Nothing is
-//! downloaded until the user says so. What is downloaded must match the checksum GitHub publishes, carry a
+//! Asking is one anonymous request that says nothing about the user. Nothing is downloaded until the user says so.
+//! What is downloaded must match the checksum GitHub publishes, carry a
 //! whole signature and say the right version before it takes the place of the running app.
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,8 +20,6 @@ pub struct Release {
     asset: String,
     address: String,
     sha256: String,
-    /// Only `gh` could see it.
-    private: bool,
 }
 
 fn output(command: &mut Command, what: &str) -> Result<String> {
@@ -31,7 +28,7 @@ fn output(command: &mut Command, what: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn read(text: &str, private: bool) -> Result<Release> {
+fn read(text: &str) -> Result<Release> {
     let value: Value = serde_json::from_str(text).context("GitHub's answer")?;
     let text = |v: &Value, key: &str| v[key].as_str().unwrap_or_default().to_string();
     let version = text(&value, "tag_name").trim_start_matches('v').to_string();
@@ -45,26 +42,13 @@ fn read(text: &str, private: bool) -> Result<Release> {
         asset: text(&asset, "name"),
         address: text(&asset, "browser_download_url"),
         sha256: text(&asset, "digest").trim_start_matches("sha256:").to_string(),
-        private,
     })
 }
 
 /// The newest release, whether or not it is newer than this one.
 pub fn latest() -> Result<Release> {
-    let own = std::env::var("PHOENIX_UPDATES").ok();
-    let address = own.clone().unwrap_or_else(|| format!("https://api.github.com/repos/{REPOSITORY}/releases/latest"));
-    let answer = output(Command::new("curl").args(["-sSfL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", "--", &address]), "curl");
-    match answer {
-        Ok(text) => read(&text, false),
-        Err(error) if own.is_none() && error.to_string().contains("404") => {
-            let Some(gh) = crate::paths::which("gh") else {
-                bail!("Phoenix's repository is private, so updates can only be seen with GitHub's gh tool");
-            };
-            let text = output(Command::new(gh).args(["api", &format!("repos/{REPOSITORY}/releases/latest")]), "gh").context("Phoenix's repository is private, and gh could not read it")?;
-            read(&text, true)
-        }
-        Err(error) => Err(error),
-    }
+    let address = std::env::var("PHOENIX_UPDATES").unwrap_or_else(|_| format!("https://api.github.com/repos/{REPOSITORY}/releases/latest"));
+    read(&output(Command::new("curl").args(["-sSfL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", "--", &address]), "curl").context("GitHub could not be asked for the newest version")?)
 }
 
 pub fn is_newer(release: &Release) -> bool {
@@ -104,12 +88,7 @@ pub fn install(release: &Release, app: &Path) -> Result<()> {
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
     let zip = work.join(&release.asset);
-    if release.private {
-        let gh = crate::paths::which("gh").context("gh is not installed")?;
-        output(Command::new(gh).args(["release", "download", &format!("v{}", release.version), "--repo", REPOSITORY, "--pattern", &release.asset, "--dir"]).arg(&work), "gh")?;
-    } else {
-        output(Command::new("curl").args(["-sSfL", "--max-time", "900", "-o"]).arg(&zip).arg("--").arg(&release.address), "curl")?;
-    }
+    output(Command::new("curl").args(["-sSfL", "--max-time", "900", "-o"]).arg(&zip).arg("--").arg(&release.address), "curl")?;
     let sum = output(Command::new("shasum").args(["-a", "256"]).arg(&zip), "shasum")?;
     ensure!(sum.split_whitespace().next() == Some(release.sha256.as_str()), "the download is damaged: its checksum is wrong");
     output(Command::new("ditto").args(["-x", "-k"]).arg(&zip).arg(&work), "ditto")?;
@@ -150,11 +129,11 @@ mod tests {
     #[test]
     fn reads_a_release() {
         let text = r#"{"tag_name":"v9.1.0","html_url":"p","body":"- one","assets":[{"name":"Phoenix-9.1.0-macos-arm64.dmg"},{"name":"Phoenix-9.1.0-macos-arm64.zip","browser_download_url":"u","digest":"sha256:ab"}]}"#;
-        let release = read(text, false).unwrap();
+        let release = read(text).unwrap();
         assert_eq!((release.version.as_str(), release.asset.as_str(), release.sha256.as_str()), ("9.1.0", "Phoenix-9.1.0-macos-arm64.zip", "ab"));
         assert!(is_newer(&release));
         assert!(install(&release, Path::new("/nowhere/Phoenix.app")).unwrap_err().to_string().contains("no checksum"));
-        assert!(read("{}", false).is_err());
+        assert!(read("{}").is_err());
     }
 
     #[test]

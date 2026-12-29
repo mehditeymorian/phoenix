@@ -301,7 +301,7 @@ impl Workspace {
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
-            // Leaving the app saves, as the IDE this is modelled on does.
+            // Leaving the app saves.
             if !this.shown {
                 // Saved when it left the front.
             } else if window.is_window_active() {

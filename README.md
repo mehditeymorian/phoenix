@@ -25,6 +25,8 @@ curl -fsSL https://raw.githubusercontent.com/mehditeymorian/phoenix/main/tools/i
 
 Or take the disk image from [Releases](https://github.com/mehditeymorian/phoenix/releases). Phoenix is not notarised by Apple yet, so a copy from the browser is refused once: allow it under System Settings, Privacy & Security. Later versions install from inside the app.
 
+The command also links `phoenix` into Homebrew's folder, `/usr/local/bin` or `~/.local/bin`, whichever it may write to, for scripts and agents. Otherwise the program is `/Applications/Phoenix.app/Contents/MacOS/phoenix`.
+
 ## What it is for
 
 **Reading what an agent did.** *Review Changes* compares the project with the last time you looked, not with the last commit, so work that is already committed does not slip past. Files in most languages are checked for syntax errors the moment they are written, open or not. *Agent Sessions* shows what was asked and answered in Claude Code, Codex and Gemini CLI.
@@ -118,7 +120,7 @@ Measured on the Kubernetes repository (32,128 files, 5.7 million lines of Go), o
 claude mcp add phoenix -- phoenix mcp /path/to/project
 ```
 
-The tools are `find_symbol`, `outline`, `read_symbol`, `search_text`, `find_files`, `find_usages`, `problems`, `check_syntax` and `editor_focus`. They work with or without the app open; exact usages, problems and focus need it.
+The tools are `find_symbol`, `outline`, `read_symbol`, `search_text`, `find_files`, `find_usages`, `problems`, `check_syntax` and `editor_focus`. They work with or without the app open; exact usages, problems and focus need it. If your terminal does not know `phoenix`, use the full path from [Install](#install).
 
 ## Build
 

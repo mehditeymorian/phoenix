@@ -1,0 +1,48 @@
+#!/bin/bash
+# Measures Phoenix on the Kubernetes repository, on a Mac, and takes a picture of it.
+#
+#   tools/bench dist/Phoenix.app OUT_FOLDER
+#
+# Writes OUT_FOLDER/bench.txt and bench.png. Everything it needs goes to a folder that is deleted afterwards.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+app=$(cd "$1" && pwd) out=$2 tag=v1.35.0
+work=$(mktemp -d)
+trap 'kill "${pid:-}" 2>/dev/null || true; rm -rf "$work"' EXIT
+export PHOENIX_CONFIG="$work/config" PHOENIX_CACHE="$work/cache" PHOENIX_CATALOG="$work/packs"
+binary="$app/Contents/MacOS/phoenix"
+
+swiftc -O -o "$work/window" tools/window.swift
+cargo build --release --locked -p phoenix-core --example engine --target aarch64-apple-darwin
+engine="${CARGO_TARGET_DIR:-target}/aarch64-apple-darwin/release/examples/engine"
+cp -R "$app/Contents/Resources/packs" "$work/packs"
+git clone -q --depth 1 --branch "$tag" https://github.com/kubernetes/kubernetes "$work/kubernetes" 2>/dev/null
+project="$work/kubernetes"
+
+now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
+{
+  echo "$("$binary" --version), $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cores, $(($(sysctl -n hw.memsize) >> 30)) GB, macOS $(sw_vers -productVersion)"
+  echo "Kubernetes $tag, $(git -C "$project" ls-files | wc -l | tr -d ' ') files"
+  "$engine" packs > /dev/null
+  echo "== first index"
+  start=$(now); "$engine" index "$project"; echo "took $(echo "$(now) - $start" | bc) s"
+  echo "== again"
+  for _ in 1 2 3; do start=$(now); "$engine" index "$project" > /dev/null; echo "took $(echo "$(now) - $start" | bc) s"; done
+  echo "== symbols"
+  for name in NewSharedInformerFactory podWorkers Reconcile; do "$engine" sym "$project" "$name" | sed -n '1p'; done
+  echo "== text"
+  for text in "context deadline exceeded" "func (kl *Kubelet)" NewSharedInformerFactory; do "$engine" text "$project" "$text" | sed -n '1p'; done
+  echo "== window"
+  # The app indexes for itself once, then opens as it would every other day.
+  for run in 0 1 2 3 4 5; do
+    "$binary" "$project" "$project/pkg/kubelet/kubelet.go" 2> "$work/log" & pid=$!
+    seconds=$("$work/window" "$pid" wait) || { echo "no window"; cat "$work/log"; break; }
+    if [ "$run" = 0 ]; then sleep 60; else echo "on screen after $seconds s"; sleep 12; fi
+    if [ "$run" = 5 ]; then
+      sleep 20
+      footprint -p "$pid" | grep -i "footprint" | head -3 || ps -o rss= -p "$pid"
+      window=$("$work/window" "$pid") && screencapture -x -o -l "${window%% *}" "$out/bench.png" || true
+    fi
+    kill "$pid"; wait "$pid" 2>/dev/null || true
+  done
+} | tee "$out/bench.txt"
