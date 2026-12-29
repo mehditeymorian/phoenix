@@ -57,6 +57,11 @@ pub type Target = (PathBuf, Option<Position>);
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,phoenix=info,phoenix_core=info")).init();
     let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("-psn_")).collect();
+    // `phoenix check | head` ends quietly, as other commands do, when nobody reads on.
+    if matches!(args.first().map(String::as_str), Some("packs" | "check" | "resolve" | "--help" | "-h" | "help")) {
+        // SAFETY: nothing else runs yet, and this only puts back what the system does by itself.
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    }
     match args.first().map(String::as_str) {
         Some("mcp") => return finish(phoenix_core::mcp::run_stdio(args.get(1).map_or(".", String::as_str).as_ref())),
         Some("packs") => return finish(packs(&args[1..])),

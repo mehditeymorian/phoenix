@@ -144,7 +144,8 @@ update_itself() {
   PHOENIX_APPLICATIONS="$feed/Applications" PHOENIX_COMMANDS="$feed/bin" PHOENIX_NO_OPEN=1 tools/install
   # Through the link the app still has to find what is beside it.
   [ "$("$feed/bin/phoenix" --version)" = "phoenix $version" ]
-  "$feed/bin/phoenix" packs | grep -q ' go '
+  "$feed/bin/phoenix" packs > "$feed/packs.txt"
+  grep -q ' go ' "$feed/packs.txt"
   for copy in "$app" "$feed/Applications/Phoenix.app"; do
     codesign --verify --deep --strict "$copy"
     if xattr -p com.apple.quarantine "$copy" 2>/dev/null; then echo "::error::$copy would be refused."; exit 1; fi
