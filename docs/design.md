@@ -72,6 +72,12 @@ A window holds rooms, and each is a complete workspace. Only the one in front is
 
 Minimizing and closing are the same for every tool window and popup and live in `workspace/windows.rs`. A minimized popup is kept whole, with its fields, results and subscriptions, and comes back by the same shortcut. Closing drops it. A tool that holds something, such as a terminal or a conversation, shows a line under its icon while it is minimized.
 
+## Work in the background
+
+Everything that takes a while shows in one place, a small bar on the right of the status bar: what was asked for first, then what Phoenix does on its own (the agent, updates, indexing, language servers). Work holds a `Progress` for as long as it runs, so the bar cannot outlive it. Git tells how far it is with `--progress`; where it does not, such as a fetch from several remotes, the bar moves without claiming a share. What ends within a quarter of a second never shows.
+
+A new task calls `Project::begin` and keeps what it gives until it is done. Git commands that go through `git_run`, `git_do` or `git_risk` do so already.
+
 ## Installing servers and debuggers
 
 Go, npm and pip already solve downloading, checksums and versions, so Phoenix runs them instead of replacing them. Each version goes to a folder of its own under one tools folder, and a link says which is in use. The user's own programs are never changed, and are used when there is none here.

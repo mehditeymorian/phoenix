@@ -12,12 +12,13 @@ use phoenix_core::vcs::Outcome;
 use phoenix_core::index::{self, Ignored, Index};
 use phoenix_core::lsp::{self, Diagnostic, Document, Location, Position, Server, Servers, Severity, WorkspaceEdit};
 use phoenix_core::pack::Registry;
+use phoenix_core::progress::{Progress, Told};
 use phoenix_core::run::{self, Config};
 use parking_lot_shim::Shared;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// State the MCP server reads from other threads.
 mod parking_lot_shim {
@@ -31,6 +32,9 @@ mod parking_lot_shim {
         pub focus: Option<String>,
     }
 }
+
+/// Work that ends sooner is not shown, so the status bar does not flicker.
+const UNSEEN: Duration = Duration::from_millis(250);
 
 /// Who reports what language servers say.
 const SERVER: &str = "";
@@ -105,6 +109,8 @@ pub struct Project {
     pub debug: Option<DebugState>,
     pub server_status: HashMap<String, lsp::Status>,
     pub indexing: Option<index::Activity>,
+    /// What was asked for and still runs, with when it began.
+    jobs: Vec<(Progress, Instant)>,
     /// Phoenix's own memory and each helper's, refreshed every few seconds.
     pub memory: u64,
     pub engines: Vec<(String, lsp::Status, u64)>,
@@ -273,6 +279,7 @@ impl Project {
             debug: None,
             server_status: HashMap::new(),
             indexing: None,
+            jobs: Vec::new(),
             memory: 0,
             engines: Vec::new(),
             agent_pid: None,
@@ -403,6 +410,56 @@ impl Project {
                 cx.notify();
             });
         }));
+    }
+
+    // ---------------------------------------------------------------- work in the background
+
+    /// Shows in the status bar that something is going on, for as long as the work holds what this gives. Without a
+    /// title, the git commands that run give it one.
+    pub fn begin(&mut self, title: &str, cx: &mut Context<Self>) -> Progress {
+        let progress = Progress::new(title);
+        self.jobs.push((progress.clone(), Instant::now()));
+        if self.jobs.len() > 1 {
+            // Already being watched.
+            return progress;
+        }
+        cx.spawn(async move |this, cx| {
+            let mut shown = Vec::new();
+            loop {
+                cx.background_executor().timer(Duration::from_millis(80)).await;
+                let more = this.update(cx, |this, cx| {
+                    // What was quick never shows, and what shows stays long enough to be seen.
+                    this.jobs.retain(|(p, since)| !p.is_over() || (UNSEEN..UNSEEN + Duration::from_millis(500)).contains(&since.elapsed()));
+                    let now = this.jobs();
+                    if now != shown {
+                        shown = now;
+                        cx.notify();
+                    }
+                    !this.jobs.is_empty()
+                });
+                if !more.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+        progress
+    }
+
+    /// What has been going on for long enough to be worth showing, the latest first.
+    pub fn jobs(&self) -> Vec<Told> {
+        let seen = self.jobs.iter().rev().filter(|j| j.1.elapsed() >= UNSEEN);
+        seen.map(|(progress, _)| {
+            let mut told = progress.told();
+            if progress.is_over() {
+                told.share = told.share.map(|_| 1.);
+            }
+            if told.title.is_empty() {
+                told.title = "Git".into();
+            }
+            told
+        })
+        .collect()
     }
 
     /// Stops indexing until asked to go on. What is done so far stays usable.
@@ -928,6 +985,7 @@ impl Project {
     /// Runs a git command off the main thread, then refreshes. Failures are shown to the user.
     pub fn git_command(&mut self, done: String, work: impl FnOnce(&Repo) -> anyhow::Result<()> + Send + 'static, cx: &mut Context<Self>) -> Task<bool> {
         let Some(repo) = self.repo.clone() else { return Task::ready(false) };
+        let repo = repo.with(self.begin("", cx));
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { work(&repo) }).await;
             let ok = result.is_ok();
@@ -945,6 +1003,7 @@ impl Project {
     /// A git command that may stop at conflicts, which is not a failure. It is written down, so it can be undone.
     pub fn git_operation(&mut self, done: String, risk: Risk, work: impl FnOnce(&Repo) -> anyhow::Result<Outcome> + Send + 'static, cx: &mut Context<Self>) -> Task<Option<Outcome>> {
         let Some(repo) = self.repo.clone() else { return Task::ready(None) };
+        let repo = repo.with(self.begin("", cx));
         cx.spawn(async move |this, cx| {
             let label = done.clone();
             let work = async move {

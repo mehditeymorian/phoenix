@@ -977,20 +977,6 @@ impl Workspace {
         let trail = crumbs.into_iter().enumerate().map(|(i, c)| {
             div().flex().flex_none().items_center().gap(px(3.)).when(i > 0, |d| d.child(small_icon("right", theme.faint).size(px(9.)))).child(div().text_color(if i == last { theme.text } else { theme.muted }).child(c))
         });
-        let working = project.engines.iter().find_map(|(name, status, _)| match status {
-            Status::Working(what) => Some(format!("{name}: {what}")),
-            Status::Starting => Some(format!("Starting {name}")),
-            _ => None,
-        });
-        let indexing = project.indexing.as_ref().map(|a| {
-            let count = |n: usize| usage::thousands(n);
-            match a.paused {
-                true if a.total == 0 => "Indexing is paused".to_string(),
-                true => format!("Indexing paused at {} of {}", count(a.done), count(a.total)),
-                false => format!("Indexing {} of {}. {}", count(a.done), count(a.total), a.why),
-            }
-        });
-        let activity = working.filter(|_| indexing.is_none());
         let missing = project.server_status.iter().find_map(|(name, s)| matches!(s, Status::Missing { .. }).then(|| name.clone()));
         let using = usage::format(self.memory_rows(cx.entity().downgrade(), cx).iter().map(|r| r.bytes).sum());
         div()
@@ -1003,17 +989,11 @@ impl Workspace {
             .text_size(px(12.))
             .text_color(theme.muted)
             .child(div().flex_1().min_w(px(0.)).flex().items_center().gap(px(3.)).overflow_hidden().children(trail))
-            .children(activity.map(|a| div().flex_none().child(a)))
-            .children(indexing.map(|text| {
-                div().id("indexing").flex_none().max_w(px(460.)).truncate().cursor_pointer().child(text).on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.index_menu(event.position(), window, cx)))
-            }))
+            .children(self.activity(cx))
             .children(self.active_editor().and_then(|e| crate::vim::status(e.read(cx), e.entity_id(), cx)).map(|s| div().flex_none().font_family(CODE_FONT).text_color(theme.text).child(s)))
             .children(self.plugins.read(cx).status().into_iter().map(|s| div().flex_none().child(s)).collect::<Vec<_>>())
             .children(missing.map(|name| {
                 div().id("missing").flex_none().cursor_pointer().text_color(theme.warning).child(format!("{name} is not installed")).on_click(cx.listener(|this, _, window, cx| this.install_server(window, cx)))
-            }))
-            .children(self.assisting.clone().map(|text| {
-                div().id("assisting").flex().flex_none().items_center().gap(px(5.)).cursor_pointer().text_color(theme.accent).tooltip(|_, cx| tooltip("Click to stop".into(), cx)).child(small_icon("agent", theme.accent).size(px(12.))).child(text).on_click(cx.listener(|this, _, _, cx| this.stop_assisting(cx)))
             }))
             .children(self.update_note(cx))
             .when(counts.0 + counts.1 + counts.2 > 0, |d| {

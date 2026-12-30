@@ -221,7 +221,11 @@ impl Workspace {
     }
 
     fn read_profile(&mut self, name: String, read: impl FnOnce() -> anyhow::Result<Vec<(String, Profile)>> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
-        let work = cx.background_executor().spawn(async move { read() });
+        let going = self.begin(&format!("Reading the profile of {name}"), cx);
+        let work = cx.background_executor().spawn(async move {
+            let _going = going;
+            read()
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |this, window, cx| match result {

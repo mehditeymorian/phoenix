@@ -22,7 +22,9 @@ impl Workspace {
         if version.is_none() {
             self.show_toast(format!("Asking for the newest version of {command}…"), false, cx);
         }
+        let going = self.begin(&format!("Looking up {command}"), cx);
         let work = cx.background_executor().spawn(async move {
+            let _going = going;
             let version = match version {
                 Some(version) => version,
                 None => package.latest()?,

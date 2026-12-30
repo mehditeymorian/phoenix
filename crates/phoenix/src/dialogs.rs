@@ -838,7 +838,9 @@ impl SettingsView {
     fn change_plugins(&mut self, work: impl FnOnce() -> anyhow::Result<String> + Send + 'static, cx: &mut Context<Self>) {
         self.note = Some("Working\u{2026}".into());
         let packs = self.project.read(cx).packs.clone();
+        let going = self.project.update(cx, |p, cx| p.begin("Setting up plugins", cx));
         let job = cx.background_executor().spawn(async move {
+            let _going = going;
             let note = work()?;
             // Languages a plugin brings are installed like any other.
             for (folder, _) in phoenix_core::plugin::enabled() {

@@ -428,7 +428,11 @@ impl Repo {
         // A private index, so what the user staged elsewhere stays staged and is not committed.
         let index = self.dir.join("phoenix-index");
         let _ = std::fs::remove_file(&index);
-        let with = |args: &[&str]| Self::finish(self.command().args(args).env("GIT_INDEX_FILE", &index));
+        let with = |args: &[&str]| {
+            let mut command = self.command();
+            command.env("GIT_INDEX_FILE", &index);
+            self.run_as(command, args)
+        };
         let work = || -> Result<()> {
             with(&["read-tree", "HEAD"])?;
             if !whole.is_empty() {

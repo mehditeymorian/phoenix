@@ -1,5 +1,6 @@
 //! The window: editors in the middle, tool windows around them, popups above.
 //! `navigate` holds the commands, `view` draws.
+mod activity;
 mod assist;
 mod care;
 mod data;
@@ -209,6 +210,8 @@ pub struct Workspace {
     fetching: Task<()>,
     /// What a quiet request to the agent is doing, while it runs.
     assisting: Option<String>,
+    /// The moving part of the bar in the status bar.
+    slide: Entity<activity::Slide>,
     assist: Task<()>,
     /// Where text was changed, the latest last.
     edits: Vec<(PathBuf, Position)>,
@@ -379,6 +382,7 @@ impl Workspace {
             whispering: Task::ready(()),
             fetching: Task::ready(()),
             assisting: None,
+            slide: cx.new(|_| activity::Slide::new()),
             assist: Task::ready(()),
             edits: Vec::new(),
             history: Vec::new(),

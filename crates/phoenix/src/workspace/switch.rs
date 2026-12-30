@@ -114,6 +114,7 @@ impl Workspace {
         self.prompt("Branch for the new worktree", "", "Create", window, cx, |w, branch, window, cx| {
             let branch = branch.trim().to_string();
             let Some(repo) = w.project.read(cx).repo.clone().filter(|_| !branch.is_empty()) else { return };
+            let repo = repo.with(w.begin("Preparing the worktree", cx));
             let work = cx.background_executor().spawn(async move { repo.add_worktree(&branch) });
             cx.spawn_in(window, async move |this, cx| {
                 let made = work.await;
@@ -148,16 +149,16 @@ impl Workspace {
             cx.spawn_in(window, async move |this, cx| {
                 let Ok(Ok(Some(paths))) = paths.await else { return };
                 let target = paths[0].join(&name);
-                let _ = this.update(cx, |w, cx| w.show_toast(format!("Cloning {name}. It opens when it is here."), false, cx));
+                let going = this.update(cx, |w, cx| {
+                    w.show_toast(format!("Cloning {name}. It opens when it is here."), false, cx);
+                    w.begin(&format!("Cloning {name}"), cx)
+                });
+                let Ok(going) = going else { return };
                 let to = target.clone();
-                let done = cx.background_executor().spawn(async move {
-                    // Asking for a password has nowhere to show, so it fails instead of waiting for ever.
-                    std::process::Command::new("git").args(["clone", "--", &address]).arg(&to).env("GIT_TERMINAL_PROMPT", "0").env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes").output()
-                }).await;
+                let done = cx.background_executor().spawn(async move { phoenix_core::git::Repo::clone_from(&address, &to, &going) }).await;
                 let _ = this.update_in(cx, |w, window, cx| match done {
-                    Ok(out) if out.status.success() => w.switch_to(target, false, window, cx),
-                    Ok(out) => w.show_toast(String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("git clone failed").to_string(), true, cx),
-                    Err(error) => w.show_toast(format!("git: {error}"), true, cx),
+                    Ok(()) => w.switch_to(target, false, window, cx),
+                    Err(error) => w.show_toast(format!("{error:#}").lines().last().unwrap_or("git clone failed").trim_start_matches("fatal: ").to_string(), true, cx),
                 });
             })
             .detach();

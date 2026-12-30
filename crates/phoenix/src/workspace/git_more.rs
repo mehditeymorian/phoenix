@@ -38,7 +38,7 @@ impl Workspace {
 
     /// Undoes the last git command, or does it again.
     pub fn git_back(&mut self, undo: bool, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo(cx) else { return };
+        let Some(repo) = self.repo_for(if undo { "Undoing" } else { "Redoing" }, cx) else { return };
         self.save_everything(cx);
         let work = cx.background_executor().spawn(async move { if undo { repo.undo() } else { repo.redo() }.map(|label| (label, repo.undoable().1.is_some())) });
         cx.spawn(async move |this, cx| {
@@ -115,7 +115,7 @@ impl Workspace {
         if git.behind > 0 && git.upstream.is_some() {
             return self.ask_before_push(git, window, cx);
         }
-        let Some(repo) = self.repo(cx) else { return };
+        let Some(repo) = self.repo_for("Pushing", cx) else { return };
         let work = cx.background_executor().spawn(async move {
             match repo.push() {
                 Ok(()) => Ok(None),
@@ -314,6 +314,7 @@ impl Workspace {
         };
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
         let title = if from == to { format!("Line {} of {name}", from + 1) } else { format!("Lines {} to {} of {name}", from + 1, to + 1) };
+        let repo = repo.with(self.begin("Reading the history of the lines", cx));
         let work = cx.background_executor().spawn(async move {
             // Git knows the lines of the last commit, so what was typed above since then is taken off.
             let head = repo.text_at("HEAD", &path).unwrap_or_default().replace("\r\n", "\n");
@@ -364,7 +365,7 @@ impl Workspace {
 
     /// Settles every file that has only one answer. The others stay as they are.
     pub fn resolve_known(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo(cx) else { return };
+        let Some(repo) = self.repo_for("Settling conflicts", cx) else { return };
         let packs = self.project.read(cx).packs.clone();
         self.save_everything(cx);
         let work = cx.background_executor().spawn(async move { repo.resolve_known(Some(&packs), false, true) });

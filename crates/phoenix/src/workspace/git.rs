@@ -15,6 +15,16 @@ impl Workspace {
         repo
     }
 
+    /// The same for work that shows in the status bar while it runs.
+    pub(super) fn repo_for(&mut self, title: &str, cx: &mut Context<Self>) -> Option<phoenix_core::git::Repo> {
+        let repo = self.repo(cx)?;
+        Some(repo.with(self.begin(title, cx)))
+    }
+
+    pub(super) fn begin(&mut self, title: &str, cx: &mut Context<Self>) -> phoenix_core::progress::Progress {
+        self.project.update(cx, |p, cx| p.begin(title, cx))
+    }
+
     /// Runs a command that may stop at conflicts. Open files are saved first, so git sees them.
     pub(super) fn git_run(&mut self, done: impl Into<String>, work: impl FnOnce(&phoenix_core::git::Repo) -> anyhow::Result<Outcome> + Send + 'static, cx: &mut Context<Self>) {
         self.git_risk(done, Risk::None, work, cx);
@@ -171,7 +181,7 @@ impl Workspace {
 
     /// Fast-forwards when it can. When both sides have commits, the user picks how to join them.
     pub fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo(cx) else { return };
+        let Some(repo) = self.repo_for("Pulling", cx) else { return };
         self.save_everything(cx);
         let work = cx.background_executor().spawn(async move {
             repo.fetch()?;
@@ -506,6 +516,7 @@ impl Workspace {
                 cx.notify();
             });
         }
+        let repo = repo.with(self.begin("Reading who changed what", cx));
         let work = cx.background_executor().spawn(async move { repo.blame(&path) });
         cx.spawn(async move |this, cx| {
             let result = work.await;

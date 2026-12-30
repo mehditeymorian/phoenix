@@ -162,7 +162,7 @@ impl Workspace {
         }
         self.fetching = cx.spawn(async move |this, cx| {
             loop {
-                let Ok(Some(repo)) = this.read_with(cx, |w, cx| w.project.read(cx).repo.clone()) else { return };
+                let Ok(Some(repo)) = this.update(cx, |w, cx| { let repo = w.project.read(cx).repo.clone()?; Some(repo.with(w.begin("Fetching", cx))) }) else { return };
                 let result = cx.background_executor().spawn(async move { repo.fetch_quietly() }).await;
                 match result {
                     Ok(()) => { let _ = this.update(cx, |w, cx| w.project.update(cx, |p, cx| p.refresh_git(cx))); }
@@ -179,7 +179,11 @@ impl Workspace {
 
     pub fn add_languages(&mut self, name: String, dirs: Vec<PathBuf>, cx: &mut Context<Self>) {
         let packs = self.project.read(cx).packs.clone();
-        let work = cx.background_executor().spawn(async move { dirs.iter().try_for_each(|dir| packs.install_from(dir)) });
+        let going = self.begin(&format!("Adding {name}"), cx);
+        let work = cx.background_executor().spawn(async move {
+            let _going = going;
+            dirs.iter().try_for_each(|dir| packs.install_from(dir))
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| match result {
@@ -256,13 +260,13 @@ impl Workspace {
 
     pub(super) fn update_note(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let theme = Theme::of(cx).clone();
-        let (text, live) = match Updates::of(cx) {
-            Updates::None => return None,
-            Updates::Available(r) => (format!("Phoenix {} is available", r.version), true),
-            Updates::Installing(r) => (format!("Downloading Phoenix {}…", r.version), false),
-            Updates::Ready(r) => (format!("Restart to use Phoenix {}", r.version), true),
+        let text = match Updates::of(cx) {
+            // While it downloads, it is among the work in the background.
+            Updates::None | Updates::Installing(_) => return None,
+            Updates::Available(r) => format!("Phoenix {} is available", r.version),
+            Updates::Ready(r) => format!("Restart to use Phoenix {}", r.version),
         };
-        Some(div().id("update").flex_none().text_color(if live { theme.accent } else { theme.muted }).when(live, |d| d.cursor_pointer()).child(text).on_click(cx.listener(|this, _, window, cx| this.offer_update(window, cx))))
+        Some(div().id("update").flex_none().text_color(theme.accent).cursor_pointer().child(text).on_click(cx.listener(|this, _, window, cx| this.offer_update(window, cx))))
     }
 
     pub fn offer_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -305,8 +309,10 @@ impl Workspace {
     pub fn check_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_toast("Looking for a newer version…".into(), false, cx);
         let work = updates::look(cx);
+        let going = self.begin("Looking for a newer version", cx);
         cx.spawn_in(window, async move |this, cx| {
             let (text, wrong) = work.await;
+            drop(going);
             let _ = this.update_in(cx, |w, window, cx| {
                 w.show_toast(text, wrong, cx);
                 if !wrong && matches!(Updates::of(cx), Updates::Available(_)) {

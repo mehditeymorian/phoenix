@@ -1,4 +1,5 @@
 //! Git through the `git` program the user already has, so hooks, credentials and signing keep working.
+use crate::progress::{self, Progress};
 use anyhow::{Context, Result, bail};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -63,6 +64,8 @@ pub struct Repo {
     pub root: PathBuf,
     /// The git folder, which for a worktree is not `.git`.
     pub dir: PathBuf,
+    /// Told how far the commands are.
+    progress: Option<Progress>,
 }
 
 impl Repo {
@@ -70,7 +73,20 @@ impl Repo {
         let output = Command::new("git").arg("-C").arg(path).args(["rev-parse", "--show-toplevel", "--absolute-git-dir"]).output().ok()?;
         let text = String::from_utf8(output.stdout).ok()?;
         let mut lines = text.lines().map(PathBuf::from);
-        output.status.success().then(|| Some(Self { root: lines.next()?, dir: lines.next()? }))?
+        output.status.success().then(|| Some(Self { root: lines.next()?, dir: lines.next()?, progress: None }))?
+    }
+
+    /// The same repository, whose commands say how far they are.
+    pub fn with(self, progress: Progress) -> Self {
+        Self { progress: Some(progress), ..self }
+    }
+
+    /// Asking for a password has nowhere to show, so it fails instead of waiting for ever.
+    pub fn clone_from(address: &str, to: &Path, progress: &Progress) -> Result<()> {
+        let args = ["clone", "--", address, &to.to_string_lossy()];
+        let mut command = Command::new("git");
+        command.env("GIT_TERMINAL_PROMPT", "0").env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes").env("PATH", crate::paths::child_path());
+        Self::go(command, &args, Some(progress)).map(|_| ())
     }
 
     pub(crate) fn command(&self) -> Command {
@@ -88,11 +104,24 @@ impl Repo {
     }
 
     pub(crate) fn run(&self, args: &[&str]) -> Result<Vec<u8>> {
-        Self::finish(self.command().args(args))
+        self.run_as(self.command(), args)
     }
 
-    pub(crate) fn finish(command: &mut Command) -> Result<Vec<u8>> {
-        let output = command.output().context("git is not installed")?;
+    /// For a command that needs an environment of its own.
+    pub(crate) fn run_as(&self, command: Command, args: &[&str]) -> Result<Vec<u8>> {
+        Self::go(command, args, self.progress.as_ref())
+    }
+
+    fn go(mut command: Command, args: &[&str], progress: Option<&Progress>) -> Result<Vec<u8>> {
+        let output = match (progress, args) {
+            (Some(progress), [name, rest @ ..]) => {
+                progress.starts(args);
+                command.arg(name).args(progress::counts(name).then_some("--progress")).args(rest);
+                progress::output(&mut command, progress)
+            }
+            _ => command.args(args).output(),
+        }
+        .context("git is not installed")?;
         if !output.status.success() {
             let mut message = String::from_utf8_lossy(&output.stderr).into_owned();
             if message.trim().is_empty() {
@@ -333,7 +362,9 @@ impl Repo {
 
     /// Quietly, and never waiting for a password or a passphrase.
     pub fn fetch_quietly(&self) -> Result<()> {
-        Self::finish(self.command().args(["fetch", "--quiet", "--no-auto-gc"]).env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10").env("GCM_INTERACTIVE", "never")).map(|_| ())
+        let mut command = self.command();
+        command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10").env("GCM_INTERACTIVE", "never");
+        self.run_as(command, &["fetch", "--no-auto-gc"]).map(|_| ())
     }
 }
 

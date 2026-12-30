@@ -15,6 +15,7 @@ pub mod pack;
 pub mod paths;
 pub mod plugin;
 pub mod profile;
+pub mod progress;
 pub mod resolve;
 pub mod rewrite;
 pub mod rpc;
