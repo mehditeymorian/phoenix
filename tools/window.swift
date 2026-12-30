@@ -1,10 +1,13 @@
 // Prints "id width height" of the first real window a process has on screen. Fails if there is none.
+// With a number it must be that wide.
 // With "wait" it looks until there is one, for at most thirty seconds, and prints how long the process took to get there.
 import CoreGraphics
 import Foundation
 
 let pid = Int(CommandLine.arguments[1])!
 let waits = CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "wait"
+
+let wanted = CommandLine.arguments.count > 2 ? Double(CommandLine.arguments[2]) : nil
 
 func find() -> String? {
     let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
@@ -14,7 +17,7 @@ func find() -> String? {
               let id = window[kCGWindowNumber as String] as? Int,
               let bounds = window[kCGWindowBounds as String] as? [String: Any],
               let width = bounds["Width"] as? Double, let height = bounds["Height"] as? Double,
-              width > 400, height > 300
+              width > 400, height > 300, wanted == nil || width == wanted
         else { continue }
         return "\(id) \(Int(width)) \(Int(height))"
     }

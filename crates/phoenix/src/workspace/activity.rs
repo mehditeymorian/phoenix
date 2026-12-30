@@ -100,8 +100,9 @@ impl Workspace {
         if let Some(text) = &self.assisting {
             all.push(Work { act: Some(("Click to stop", Rc::new(|w: &mut Self, _: &mut Window, cx: &mut Context<Self>| w.stop_assisting(cx)))), ..Work::new(text.trim_end_matches('…').into()) });
         }
-        if let Updates::Installing(release) = Updates::of(cx) {
-            all.push(Work::new(format!("Downloading Phoenix {}", release.version)));
+        if let Updates::Installing(release, progress) = Updates::of(cx) {
+            let told = Told { title: format!("Downloading Phoenix {}", release.version), ..progress.told() };
+            all.push(Work { told, paused: false, act: None });
         }
         if project.checking {
             all.push(Work::new("Checking the syntax of every file".into()));

@@ -81,7 +81,7 @@ fn main() {
         let _ = sender.unbounded_send(list);
     });
     app.on_reopen(|cx| {
-        if cx.windows().is_empty() {
+        if shell::shells(cx).is_empty() {
             open_last(cx);
         }
     });
@@ -96,6 +96,8 @@ fn main() {
         keymap::bind(cx);
         keymap::menus(cx);
         cx.on_action(|_: &keymap::Quit, cx| cx.quit());
+        // Here and not in a project's window, so that it also works while none is open.
+        cx.on_action(|_: &keymap::CheckUpdates, cx| cx.defer(updates::look));
         cx.on_action(|_: &keymap::OpenFolder, cx| {
             let paths = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
             cx.spawn(async move |cx| {
@@ -106,7 +108,7 @@ fn main() {
             .detach();
         });
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() && !cfg!(target_os = "macos") {
+            if shell::shells(cx).is_empty() && !cfg!(target_os = "macos") {
                 cx.quit();
             }
         })
@@ -167,7 +169,7 @@ fn open_paths(targets: Vec<Target>, cx: &mut App) {
     let full = |p: PathBuf| p.canonicalize().unwrap_or(p);
     let (folders, mut files): (Vec<_>, Vec<_>) = targets.into_iter().map(|(p, at)| (full(p), at)).partition(|(p, _)| p.is_dir());
     let mut folders: Vec<PathBuf> = folders.into_iter().map(|f| f.0).collect();
-    if cx.windows().is_empty() && folders.len() > 1 && settings::Settings::of(cx).projects_in != "windows" {
+    if shell::shells(cx).is_empty() && folders.len() > 1 && settings::Settings::of(cx).projects_in != "windows" {
         // Several at once start as the tabs of one window, the first in front.
         let (inside, others) = files.into_iter().partition(|(p, _)| p.starts_with(&folders[0]));
         files = others;
@@ -282,7 +284,7 @@ fn update(how: &str) -> anyhow::Result<()> {
     }
     let app = update::bundle().ok_or_else(|| anyhow::anyhow!("this copy is not an app that can be replaced"))?;
     println!("Downloading Phoenix {}…", release.version);
-    update::install(&release, &app)?;
+    update::install(&release, &app, &Default::default())?;
     println!("Phoenix {} is in {}. A running Phoenix changes over when it restarts.", release.version, app.display());
     Ok(())
 }

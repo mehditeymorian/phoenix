@@ -76,6 +76,12 @@ Minimizing and closing are the same for every tool window and popup and live in 
 
 Everything that takes a while shows in one place, a small bar on the right of the status bar: what was asked for first, then what Phoenix does on its own (the agent, updates, indexing, language servers). Work holds a `Progress` for as long as it runs, so the bar cannot outlive it. Git tells how far it is with `--progress`; where it does not, such as a fetch from several remotes, the bar moves without claiming a share. What ends within a quarter of a second never shows.
 
+## Updates
+
+`updates.rs` holds the state of an update for the whole app and the one window that shows it. Phoenix asks GitHub once a day. What it finds opens the window behind the keyboard: it is in front, but typing goes on where it was, so a Return meant for the code cannot start an update. *Later* asks again a day after, *Skip This Version* waits for the next one, and Check for Updates offers it all the same.
+
+A download has to match GitHub's checksum, have a whole signature, be signed by the same developer once this copy is signed by one, and say the right version. It then takes the place of the app in one step, and the old one goes back if that fails. The running copy stays as it is until the restart.
+
 A new task calls `Project::begin` and keeps what it gives until it is done. Git commands that go through `git_run`, `git_do` or `git_risk` do so already.
 
 ## Installing servers and debuggers

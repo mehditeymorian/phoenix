@@ -1,0 +1,12 @@
+#!/bin/bash
+# The part of CHANGELOG.md about one version, for the release page and the update window.
+#
+#   tools/notes VERSION
+set -euo pipefail
+cd "$(dirname "$0")/.."
+text=$(awk -v wanted="## $1" '$0 == wanted { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md | sed '/./,$!d')
+if [ -z "$text" ]; then
+  echo "::error::CHANGELOG.md says nothing about $1." >&2
+  exit 1
+fi
+echo "$text"

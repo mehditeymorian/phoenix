@@ -2,7 +2,7 @@
 # Makes dist/Phoenix.app and dist/Phoenix.zip for Apple silicon, on a Mac or on Linux.
 #
 # On Linux it also needs: lld, zig (PHOENIX_ZIG), the aarch64-apple-darwin Rust target and rcodesign.
-# Signing is ad hoc unless PHOENIX_SIGN names a Developer ID identity (Mac only).
+# Signing is ad hoc unless PHOENIX_SIGN names a Developer ID identity (Mac only). See docs/signing.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 target=aarch64-apple-darwin
@@ -21,9 +21,13 @@ cp assets/AppIcon.icns $app/Contents/Resources/
 tools/build-packs $app/Contents/Resources/packs --macos
 tools/licenses $app/Contents/Resources/THIRD-PARTY-LICENSES.txt
 cp LICENSE NOTICE $app/Contents/Resources/
+if [ -n "${PHOENIX_SIGN:-}" ]; then
+  # Apple looks inside, and wants its time on every signature.
+  codesign --force --options runtime --timestamp --sign "$PHOENIX_SIGN" $app/Contents/Resources/packs/*/grammar.dylib
+fi
 gzip -9 $app/Contents/Resources/packs/*/grammar.dylib
 if [ "$(uname)" = Darwin ]; then
-  codesign --force --deep --options runtime --entitlements assets/entitlements.plist --sign "${PHOENIX_SIGN:--}" $app
+  codesign --force --options runtime ${PHOENIX_SIGN:+--timestamp} --entitlements assets/entitlements.plist --sign "${PHOENIX_SIGN:--}" $app
   ditto -c -k --keepParent $app dist/Phoenix.zip
 else
   "${RCODESIGN:-rcodesign}" sign $app

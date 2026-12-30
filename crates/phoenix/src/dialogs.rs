@@ -1338,7 +1338,7 @@ impl Render for SettingsView {
                     ))
                     .child(self.setting(
                         "Look for updates",
-                        "Asks GitHub once a day. Nothing is downloaded until you say so.",
+                        "Asks GitHub once a day and opens a window when there is a new version. Nothing is downloaded until you say so.",
                         self.choice("updates", &[("on", "On"), ("off", "Off")], if settings.check_updates { "on" } else { "off" }, cx, |s, v| s.check_updates = v == "on"),
                         cx,
                     ))

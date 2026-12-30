@@ -186,7 +186,7 @@ impl Workspace {
             if shell.rooms.len() > 1 {
                 return shell.step(forward, window, cx);
             }
-            let mut all = cx.windows();
+            let mut all: Vec<AnyWindowHandle> = crate::shell::shells(cx).into_iter().map(Into::into).collect();
             all.sort_by_key(|w| w.window_id());
             let at = all.iter().position(|w| w.window_id() == own).unwrap_or(0);
             let next = (at + if forward { 1 } else { all.len() - 1 }) % all.len();

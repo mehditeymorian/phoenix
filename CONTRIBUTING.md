@@ -44,4 +44,6 @@ By sending a change you agree that it is given under the Apache License 2.0, as 
 
 ## Releases
 
-Change `version` in `Cargo.toml`, commit it with `Cargo.lock`, and push a tag with the same number. GitHub Actions tests on Linux, builds on a Mac, installs the app from its disk image there, presses real shortcuts, and publishes only if all of that works. The steps are in [`tools/ci`](tools/ci).
+Change `version` in `Cargo.toml`, say what is new in `CHANGELOG.md`, commit both with `Cargo.lock`, and push a tag with the same number. The update window shows that part of the changelog. GitHub Actions tests on Linux, builds on a Mac, installs the app from its disk image there, presses real shortcuts, and publishes only if all of that works. The steps are in [`tools/ci`](tools/ci).
+
+This repository is also the Homebrew tap. `tools/cask` writes the cask, the Mac installs it with Homebrew, and the release commits it to `Casks/`. [docs/signing.md](docs/signing.md) says what is missing for notarised releases.

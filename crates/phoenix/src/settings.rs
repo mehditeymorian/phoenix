@@ -18,6 +18,9 @@ pub struct Settings {
     pub autosave_seconds: u64,
     /// Asks GitHub once a day whether there is a newer Phoenix.
     pub check_updates: bool,
+    /// A version the user does not want to hear about again.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub skipped_update: String,
     /// The set of shortcuts to start from: `Phoenix` or `VS Code`.
     pub keymap: String,
     /// Suggestions the user waved away, such as `language .proto` or `program gopls`.
@@ -72,6 +75,7 @@ impl Default for Settings {
             format_on_save: true,
             autosave_seconds: 5,
             check_updates: true,
+            skipped_update: String::new(),
             keymap: "Phoenix".into(),
             quiet: Vec::new(),
             inlay_hints: true,

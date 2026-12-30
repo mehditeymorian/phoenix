@@ -632,6 +632,7 @@ pub fn menus(cx: &App) {
     cx.set_menus([
         m("Phoenix", vec![
             MenuItem::action("About Phoenix", About),
+            MenuItem::action("Check for Updates…", CheckUpdates),
             MenuItem::separator(),
             MenuItem::action("Settings…", Preferences),
             MenuItem::action("Language Packs…", LanguagePacks),

@@ -1439,7 +1439,6 @@ impl Workspace {
             CloseProject => |t, w, cx| t.with_shell(w, cx, |s, w, cx| s.close(s.active, w, cx));
             Worktrees => |t, w, cx| t.worktrees(w, cx);
             CheckAllFiles => |t, _w, cx| { t.show_tool(Tool::Problems, cx); t.project.update(cx, |p, cx| p.check_everything(cx).detach()) };
-            CheckUpdates => |t, w, cx| t.check_updates(w, cx);
             Licences => |t, w, cx| t.show_licences(w, cx);
             IndexActivity => |t, w, cx| { let s = w.viewport_size(); t.index_menu(point(s.width - px(460.), s.height - px(30.)), w, cx) };
             PauseIndexing => |t, _w, cx| t.project.update(cx, |p, cx| p.pause_indexing(cx));

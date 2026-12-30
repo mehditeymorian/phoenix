@@ -1,0 +1,27 @@
+#!/bin/bash
+# Has Apple check a signed app or disk image, and attaches the answer to it, so macOS opens it without a warning.
+#
+#   tools/notarize dist/Phoenix.app
+#
+# Needs a Mac, a file signed with a Developer ID (PHOENIX_SIGN in tools/bundle-macos) and a key for App Store Connect:
+# APPLE_API_KEY (the text of the .p8 file), APPLE_API_KEY_ID and APPLE_API_ISSUER. See docs/signing.md.
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+(umask 077; printf '%s\n' "$APPLE_API_KEY" > "$work/key.p8")
+key=(--key "$work/key.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
+file=$1
+if [ -d "$file" ]; then
+  file="$work/$(basename "$1").zip"
+  ditto -c -k --keepParent "$1" "$file"
+fi
+xcrun notarytool submit "$file" "${key[@]}" --wait --timeout 30m --output-format json > "$work/answer.json" || true
+cat "$work/answer.json"; echo
+if [ "$(plutil -extract status raw -o - "$work/answer.json" 2>/dev/null)" != Accepted ]; then
+  # Says which file is wrong and why.
+  xcrun notarytool log "$(plutil -extract id raw -o - "$work/answer.json")" "${key[@]}" || true
+  echo "::error::Apple did not accept $(basename "$1")."
+  exit 1
+fi
+xcrun stapler staple "$1"
+xcrun stapler validate "$1"

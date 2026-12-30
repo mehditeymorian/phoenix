@@ -262,65 +262,15 @@ impl Workspace {
         let theme = Theme::of(cx).clone();
         let text = match Updates::of(cx) {
             // While it downloads, it is among the work in the background.
-            Updates::None | Updates::Installing(_) => return None,
+            Updates::None | Updates::Installing(..) => return None,
             Updates::Available(r) => format!("Phoenix {} is available", r.version),
-            Updates::Ready(r) => format!("Restart to use Phoenix {}", r.version),
+            Updates::Ready(r, _) => format!("Restart to use Phoenix {}", r.version),
         };
-        Some(div().id("update").flex_none().text_color(theme.accent).cursor_pointer().child(text).on_click(cx.listener(|this, _, window, cx| this.offer_update(window, cx))))
+        Some(div().id("update").flex_none().text_color(theme.accent).cursor_pointer().child(text).on_click(|_, _, cx| updates::open(cx)))
     }
 
-    pub fn offer_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match Updates::of(cx) {
-            Updates::Available(release) => {
-                let own = phoenix_core::update::VERSION;
-                // The first lines are for people; links to every change follow.
-                let notes: Vec<&str> = release.notes.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("**Full") && !l.starts_with("For Apple silicon")).take(12).collect();
-                let text = format!("You have {own}. The download is checked against GitHub's checksum before it replaces this copy. Unsaved work is saved first.{}{}", if notes.is_empty() { "" } else { "\n\n" }, notes.join("\n"));
-                let page = release.page.clone();
-                if phoenix_core::update::bundle().is_none() {
-                    return self.confirm(&format!("Phoenix {}", release.version), "This copy cannot replace itself, because it does not run from the Applications folder. The release page has the download.", "Open the page", window, cx, move |_, _, cx| cx.open_url(&page));
-                }
-                self.confirm(&format!("Update to Phoenix {}?", release.version), &text, "Update", window, cx, move |_, window, cx| {
-                    let work = updates::install(release.clone(), cx);
-                    cx.spawn_in(window, async move |this, cx| {
-                        let result = work.await;
-                        let _ = this.update_in(cx, |w, window, cx| match result {
-                            Ok(()) => w.offer_update(window, cx),
-                            Err(error) => w.show_toast(format!("Not updated: {error}"), true, cx),
-                        });
-                    })
-                    .detach();
-                });
-            }
-            Updates::Ready(release) => self.confirm(&format!("Phoenix {} is in place", release.version), "It is used from the next start. Your windows and files come back.", "Restart now", window, cx, |w, _, cx| {
-                w.save_everything(cx);
-                w.save_session(cx);
-                // Long enough for the formatter that may still be tidying a file.
-                cx.spawn(async move |_, cx| {
-                    cx.background_executor().timer(Duration::from_millis(1700)).await;
-                    cx.update(updates::restart);
-                })
-                .detach();
-            }),
-            _ => {}
-        }
-    }
-
-    pub fn check_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_toast("Looking for a newer version…".into(), false, cx);
-        let work = updates::look(cx);
-        let going = self.begin("Looking for a newer version", cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let (text, wrong) = work.await;
-            drop(going);
-            let _ = this.update_in(cx, |w, window, cx| {
-                w.show_toast(text, wrong, cx);
-                if !wrong && matches!(Updates::of(cx), Updates::Available(_)) {
-                    w.toast = None;
-                    w.offer_update(window, cx);
-                }
-            });
-        })
-        .detach();
+    /// Programs in terminals and runs that a restart would stop.
+    pub fn running(&self, cx: &App) -> usize {
+        self.terminals.iter().filter(|t| t.read(cx).is_busy()).count() + self.runs.iter().filter(|r| r.read(cx).is_running()).count()
     }
 }

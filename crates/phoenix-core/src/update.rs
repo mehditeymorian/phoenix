@@ -1,22 +1,25 @@
 //! New versions of Phoenix itself, from its GitHub releases.
 //!
 //! Asking is one anonymous request that says nothing about the user. Nothing is downloaded until the user says so.
-//! What is downloaded must match the checksum GitHub publishes, carry a
-//! whole signature and say the right version before it takes the place of the running app.
+//! What is downloaded must match the checksum GitHub publishes, carry a whole signature, come from the same
+//! developer when this copy is signed by one, and say the right version before it takes the place of the running app.
+use crate::progress::Progress;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 const REPOSITORY: &str = "mehditeymorian/phoenix";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Release {
     pub version: String,
     pub notes: String,
     pub page: String,
+    /// Of the download, in bytes. 0 when GitHub did not say.
+    pub size: u64,
     asset: String,
     address: String,
     sha256: String,
@@ -39,6 +42,7 @@ fn read(text: &str) -> Result<Release> {
         version,
         notes: text(&value, "body"),
         page: text(&value, "html_url"),
+        size: asset["size"].as_u64().unwrap_or(0),
         asset: text(&asset, "name"),
         address: text(&asset, "browser_download_url"),
         sha256: text(&asset, "digest").trim_start_matches("sha256:").to_string(),
@@ -79,21 +83,69 @@ pub fn bundle() -> Option<PathBuf> {
     outside.then(|| app.to_path_buf())
 }
 
+/// Megabytes the way Finder counts them.
+pub fn megabytes(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / 1e6)
+}
+
+/// Lets curl work and looks at how much is there, because curl's own progress is drawn for people.
+fn download(release: &Release, to: &Path, progress: &Progress) -> Result<()> {
+    let mut child = Command::new("curl")
+        .args(["-sSfL", "--max-time", "900", "-o"])
+        .arg(to)
+        .arg("--")
+        .arg(&release.address)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("curl is not installed")?;
+    while child.try_wait()?.is_none() {
+        let there = std::fs::metadata(to).map_or(0, |m| m.len());
+        match release.size {
+            0 => progress.say(&format!("{} MB", megabytes(there)), None),
+            all => progress.say(&format!("{} of {} MB", megabytes(there), megabytes(all)), Some((there as f32 / all as f32).min(1.))),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let out = child.wait_with_output()?;
+    ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("the download failed"));
+    Ok(())
+}
+
+/// The Apple developer team in what `codesign -dv` says. None for a copy that no developer signed.
+fn team(said: &str) -> Option<&str> {
+    said.lines().find_map(|l| l.strip_prefix("TeamIdentifier=")).filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// Its files are whole. When `app`, the copy that runs, is signed by a developer, this must be from the same one.
+fn check_signature(new: &Path, app: &Path) -> Result<()> {
+    output(Command::new("codesign").args(["--verify", "--deep", "--strict"]).arg(new), "codesign")?;
+    // It describes a signature on the error channel.
+    let own = Command::new("codesign").args(["-dv", "--verbose=2"]).arg(app).output().context("codesign is not installed")?;
+    if let Some(team) = team(&String::from_utf8_lossy(&own.stderr)) {
+        let same = format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
+        output(Command::new("codesign").args(["--verify", "-R", &same]).arg(new), "codesign").context("the download is not signed by the developer of this copy")?;
+    }
+    Ok(())
+}
+
 /// Downloads and checks a release, then puts it in the place of `app`. Files fetched this way carry no
 /// quarantine mark, so macOS opens the new version without asking again.
-pub fn install(release: &Release, app: &Path) -> Result<()> {
+pub fn install(release: &Release, app: &Path, progress: &Progress) -> Result<()> {
     ensure!(!release.asset.is_empty(), "this release has no Mac app");
     ensure!(release.sha256.len() == 64, "this release has no checksum");
     let work = crate::paths::cache_dir().join("update");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
     let zip = work.join(&release.asset);
-    output(Command::new("curl").args(["-sSfL", "--max-time", "900", "-o"]).arg(&zip).arg("--").arg(&release.address), "curl")?;
+    download(release, &zip, progress)?;
+    progress.say("Checking it", None);
     let sum = output(Command::new("shasum").args(["-a", "256"]).arg(&zip), "shasum")?;
     ensure!(sum.split_whitespace().next() == Some(release.sha256.as_str()), "the download is damaged: its checksum is wrong");
     output(Command::new("ditto").args(["-x", "-k"]).arg(&zip).arg(&work), "ditto")?;
     let new = work.join("Phoenix.app");
-    output(Command::new("codesign").args(["--verify", "--deep", "--strict"]).arg(&new), "codesign")?;
+    check_signature(&new, app)?;
     let said = output(Command::new(new.join("Contents/MacOS/phoenix")).arg("--version"), "the new version")?;
     ensure!(said.trim() == format!("phoenix {}", release.version), "the download is {}", said.trim());
     swap(&new, app)?;
@@ -128,12 +180,36 @@ mod tests {
 
     #[test]
     fn reads_a_release() {
-        let text = r#"{"tag_name":"v9.1.0","html_url":"p","body":"- one","assets":[{"name":"Phoenix-9.1.0-macos-arm64.dmg"},{"name":"Phoenix-9.1.0-macos-arm64.zip","browser_download_url":"u","digest":"sha256:ab"}]}"#;
+        let text = r#"{"tag_name":"v9.1.0","html_url":"p","body":"- one","assets":[{"name":"Phoenix-9.1.0-macos-arm64.dmg"},{"name":"Phoenix-9.1.0-macos-arm64.zip","browser_download_url":"u","size":17400000,"digest":"sha256:ab"}]}"#;
         let release = read(text).unwrap();
         assert_eq!((release.version.as_str(), release.asset.as_str(), release.sha256.as_str()), ("9.1.0", "Phoenix-9.1.0-macos-arm64.zip", "ab"));
         assert!(is_newer(&release));
-        assert!(install(&release, Path::new("/nowhere/Phoenix.app")).unwrap_err().to_string().contains("no checksum"));
+        assert_eq!(megabytes(release.size), "17.4");
+        assert!(install(&release, Path::new("/nowhere/Phoenix.app"), &Progress::default()).unwrap_err().to_string().contains("no checksum"));
         assert!(read("{}").is_err());
+    }
+
+    #[test]
+    fn knows_who_signed_a_copy() {
+        assert_eq!(team("Identifier=dev.phoenix-ide.Phoenix\nTeamIdentifier=AB12CD34EF\nSealed Resources"), Some("AB12CD34EF"));
+        assert_eq!(team("Signature=adhoc\nTeamIdentifier=not set\n"), None);
+        assert_eq!(team(""), None);
+    }
+
+    #[test]
+    fn a_download_tells_how_far_it_is() {
+        let base = std::env::temp_dir().join(format!("phoenix-test-download-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("from"), vec![7u8; 100_000]).unwrap();
+        let mut release = read(r#"{"tag_name":"v9.1.0"}"#).unwrap();
+        (release.size, release.address) = (100_000, format!("file://{}", base.join("from").display()));
+        let progress = Progress::default();
+        download(&release, &base.join("to"), &progress).unwrap();
+        assert_eq!(std::fs::read(base.join("to")).unwrap().len(), 100_000);
+        assert!(progress.told().detail.ends_with("of 0.1 MB"), "{:?}", progress.told());
+        release.address = format!("file://{}", base.join("missing").display());
+        assert!(download(&release, &base.join("to"), &progress).is_err());
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

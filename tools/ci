@@ -3,6 +3,7 @@
 #
 #   tools/ci test            on Linux: build everything, run the tests, and use every command once
 #   tools/ci mac             on a Mac: build the app and its disk image, open it, leave them and screenshots in out/
+#   tools/ci homebrew        the part of it that installs the cask with Homebrew
 #   tools/ci release TAG     publish the disk image and zip in out/ as a GitHub release
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -43,18 +44,96 @@ every_language() {
 
 build_mac() {
   if [ "${GITHUB_REF_TYPE:-}" = tag ]; then check_tag "$GITHUB_REF_NAME"; fi
+  tools/notes "$version" > /dev/null
+  developer_id
   rustup toolchain install stable --profile minimal --no-self-update --target aarch64-apple-darwin
   rustup default stable
   tools/bundle-macos
   codesign --verify --deep --strict --verbose=2 dist/Phoenix.app
   every_language dist/Phoenix.app/Contents/Resources/packs --target aarch64-apple-darwin
-  tools/dmg
   mkdir -p out
+  if [ -n "${PHOENIX_SIGN:-}" ]; then
+    tools/notarize dist/Phoenix.app
+    # Again, now with Apple's answer inside.
+    rm dist/Phoenix.zip
+    ditto -c -k --keepParent dist/Phoenix.app dist/Phoenix.zip
+  fi
+  tools/dmg
+  if [ -n "${PHOENIX_SIGN:-}" ]; then
+    codesign --force --timestamp --sign "$PHOENIX_SIGN" dist/Phoenix.dmg
+    tools/notarize dist/Phoenix.dmg
+    opens_from_a_browser
+    touch out/notarised
+  fi
   cp dist/Phoenix.dmg "out/Phoenix-$version-macos-arm64.dmg"
   cp dist/Phoenix.zip "out/Phoenix-$version-macos-arm64.zip"
   open_app
+  # Homebrew changes on its own time, so its trouble only keeps the cask back, not the release.
+  if ! tools/ci homebrew; then
+    rm -f out/phoenix-ide.rb
+    echo "::warning::Homebrew could not install Phoenix, so the cask stays at the version before."
+  fi
   # Numbers and a picture are for reading, so they never stop a release.
   tools/bench dist/Phoenix.app out || echo "::warning::The measurements did not finish."
+}
+
+# With the certificate among the repository's secrets, everything is signed by the developer and notarised by Apple.
+# Without it the app is signed by nobody in particular, and macOS refuses a copy that a browser downloaded.
+developer_id() {
+  if [ -z "${APPLE_CERTIFICATE:-}" ]; then
+    echo "::notice::There is no Developer ID certificate, so this build is not notarised. See docs/signing.md."
+    return
+  fi
+  local work keychain password
+  work=$(mktemp -d) keychain="$work/phoenix.keychain-db" password=$(uuidgen)
+  (umask 077; printf '%s' "$APPLE_CERTIFICATE" | base64 -D > "$work/certificate.p12")
+  security create-keychain -p "$password" "$keychain"
+  security set-keychain-settings -t 7200 "$keychain"
+  security unlock-keychain -p "$password" "$keychain"
+  security import "$work/certificate.p12" -k "$keychain" -P "${APPLE_CERTIFICATE_PASSWORD:-}" -T /usr/bin/codesign
+  rm "$work/certificate.p12"
+  # Lets codesign use the key without a dialog nobody could answer.
+  security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+  security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+  PHOENIX_SIGN=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+  if [ -z "$PHOENIX_SIGN" ]; then echo "::error::APPLE_CERTIFICATE holds no Developer ID Application certificate."; exit 1; fi
+  export PHOENIX_SIGN
+}
+
+# What macOS says to a copy with the mark that browsers put on downloads.
+opens_from_a_browser() {
+  local work
+  work=$(mktemp -d)
+  ditto dist/Phoenix.app "$work/Phoenix.app"
+  xattr -w com.apple.quarantine "0081;00000000;Safari;" "$work/Phoenix.app"
+  spctl --assess --type execute --verbose=2 "$work/Phoenix.app"
+  spctl --assess --type open --context context:primary-signature --verbose=2 dist/Phoenix.dmg
+}
+
+# Installs the cask of this release the way a user would, from a tap that exists only here.
+installs_with_homebrew() {
+  local work tap sum zip="$PWD/out/Phoenix-$version-macos-arm64.zip" program
+  export HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
+  brew update --quiet
+  export HOMEBREW_NO_AUTO_UPDATE=1
+  brew --version
+  work=$(mktemp -d)
+  sum=$(shasum -a 256 "$zip" | cut -d' ' -f1)
+  tools/cask "$version" "$sum" $([ -e out/notarised ] && echo notarised) > out/phoenix-ide.rb
+  tap="$(brew --repository)/Library/Taps/phoenix/homebrew-ci"
+  mkdir -p "$tap/Casks"
+  cp out/phoenix-ide.rb "$tap/Casks/"
+  # Not published yet, so it comes from here.
+  sed -i '' "s|^  url .*|  url \"file://$zip\"|" "$tap/Casks/phoenix-ide.rb"
+  brew install --cask --appdir="$work" phoenix/ci/phoenix-ide
+  codesign --verify --deep --strict "$work/Phoenix.app"
+  if [ ! -e out/notarised ] && xattr -p com.apple.quarantine "$work/Phoenix.app" 2>/dev/null; then echo "macOS would refuse this copy."; return 1; fi
+  program="$(brew --prefix)/bin/phoenix"
+  [ "$("$program" --version)" = "phoenix $version" ]
+  brew uninstall --cask phoenix/ci/phoenix-ide
+  [ ! -e "$work/Phoenix.app" ]
+  [ ! -e "$program" ]
+  rm -rf "$tap"
 }
 
 # Installs the app from the disk image the way a user would and requires a window that is still there ten seconds later.
@@ -81,7 +160,7 @@ open_app() {
   printf 'module hello\n\ngo 1.24\n' > "$work/hello/go.mod"
   printf 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("Hello from Phoenix")\n}\n' > "$work/hello/main.go"
 
-  open -n --env PHOENIX_CONFIG="$PHOENIX_CONFIG" --env PHOENIX_CACHE="$PHOENIX_CACHE" --env PHOENIX_KEYS=1 \
+  open -n --env PHOENIX_CONFIG="$PHOENIX_CONFIG" --env PHOENIX_CACHE="$PHOENIX_CACHE" --env PHOENIX_KEYS=1 --env PHOENIX_UPDATES=file:///dev/null \
     --stdout "$work/log" --stderr "$work/log" "$app" --args "$work/hello" "$work/other" "$work/hello/main.go"
   for _ in $(seq 30); do
     sleep 1
@@ -101,6 +180,30 @@ open_app() {
     exit 1
   fi
   echo "Phoenix $version opened on macOS $(sw_vers -productVersion)."
+  kill "$pid"
+  offers_update "$work" "$binary"
+}
+
+# With a newer version out, the window that offers it must open by itself. The picture is for looking at.
+offers_update() {
+  local work=$1 binary=$2 pid="" said=""
+  sleep 2
+  mkdir -p "$work/newer/config" "$work/newer/cache"
+  python3 - "$work/newer/latest.json" "$(tools/notes "$version")" << 'END'
+import json, sys
+json.dump({"tag_name": "v99.0.0", "html_url": "https://github.com", "body": sys.argv[2], "assets": [{"name": "Phoenix-99.0.0-macos-arm64.zip", "size": 17000000}]}, open(sys.argv[1], "w"))
+END
+  open -n --env PHOENIX_CONFIG="$work/newer/config" --env PHOENIX_CACHE="$work/newer/cache" --env PHOENIX_UPDATES="file://$work/newer/latest.json" \
+    --stdout "$work/newer/log" --stderr "$work/newer/log" "$app" --args "$work/hello"
+  for _ in $(seq 20); do
+    sleep 1
+    pid=$(pgrep -f "$binary" | head -1 || true)
+    if [ -n "$pid" ] && said=$("$work/window" "$pid" 540); then break; fi
+  done
+  cat "$work/newer/log" || true
+  if [ -z "$said" ]; then echo "::error::The update window did not open."; exit 1; fi
+  sleep 2
+  screencapture -x -o -l "${said%% *}" out/update.png || true
   kill "$pid"
 }
 
@@ -180,14 +283,25 @@ picture_of_image() {
 }
 
 release() {
+  local requirement="For Apple silicon Macs, macOS 13 or later."
   check_tag "$1"
+  if [ ! -e out/notarised ]; then requirement="$requirement Not notarised by Apple yet: a copy from the browser has to be allowed once, under System Settings, Privacy & Security."; fi
   gh release create "$1" "out/Phoenix-$version-macos-arm64.dmg" "out/Phoenix-$version-macos-arm64.zip" \
-    --verify-tag --title "Phoenix $version" --notes "For Apple silicon Macs, macOS 13 or later." --generate-notes
+    --verify-tag --title "Phoenix $version" --notes "$(tools/notes "$version")"$'\n\n'"$requirement" --generate-notes
+  if [ -e out/phoenix-ide.rb ]; then publish_cask || echo "::warning::The release is out, but its cask is not."; fi
+}
+
+# This repository is the tap, so the cask is a file in it. A commit made with the workflow's own token starts no new run.
+publish_cask() {
+  local place="repos/$GITHUB_REPOSITORY/contents/Casks/phoenix-ide.rb" before
+  before=$(gh api "$place?ref=main" --jq .sha 2>/dev/null) || before=
+  gh api -X PUT "$place" -f branch=main -f message="Homebrew has $version" -f content="$(base64 -w0 out/phoenix-ide.rb)" ${before:+-f sha="$before"} --jq .commit.html_url
 }
 
 case "${1:-}" in
   test) test_linux ;;
   mac) build_mac ;;
+  homebrew) installs_with_homebrew ;;
   release) release "$2" ;;
-  *) sed -n '2,6s/^# \{0,1\}//p' "$0"; exit 1 ;;
+  *) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 1 ;;
 esac

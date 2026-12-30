@@ -19,13 +19,24 @@ It is written in Rust and drawn on the GPU with [GPUI](https://github.com/zed-in
 
 ## Install
 
+With Homebrew:
+
+```sh
+brew tap mehditeymorian/phoenix https://github.com/mehditeymorian/phoenix
+brew install --cask mehditeymorian/phoenix/phoenix-ide
+```
+
+Or with a script:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mehditeymorian/phoenix/main/tools/install | bash
 ```
 
-Or take the disk image from [Releases](https://github.com/mehditeymorian/phoenix/releases). Phoenix is not notarised by Apple yet, so a copy from the browser is refused once: allow it under System Settings, Privacy & Security. Later versions install from inside the app.
+Or take the disk image from [Releases](https://github.com/mehditeymorian/phoenix/releases). Phoenix is [not notarised by Apple yet](docs/signing.md), so a copy from the browser is refused once: allow it under System Settings, Privacy & Security. The first two compare the download with its checksum and leave no mark on it that makes macOS refuse it.
 
-The command also links `phoenix` into Homebrew's folder, `/usr/local/bin` or `~/.local/bin`, whichever it may write to, for scripts and agents. Otherwise the program is `/Applications/Phoenix.app/Contents/MacOS/phoenix`.
+When a new version is out, a window shows what changed and installs it if you say so. *Check for Updates…* in the Phoenix menu looks at once.
+
+The script also links `phoenix` into Homebrew's folder, `/usr/local/bin` or `~/.local/bin`, whichever it may write to, for scripts and agents. Otherwise the program is `/Applications/Phoenix.app/Contents/MacOS/phoenix`.
 
 ## What it is for
 
@@ -138,7 +149,7 @@ It also runs on Linux, which is where it is tested and where these pictures were
 
 ## What is missing
 
-- Notarisation, and a build for Intel Macs, Windows or packaged Linux.
+- [Notarisation](docs/signing.md), and a build for Intel Macs, Windows or packaged Linux.
 - Remote development and collaboration.
 - Coverage for languages other than Go.
 - Right-to-left text in the editor, and screen reader support.
